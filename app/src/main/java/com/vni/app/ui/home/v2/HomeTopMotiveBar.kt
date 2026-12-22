@@ -1,24 +1,32 @@
 package com.vni.app.ui.home.v2
 
+import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,11 +39,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.vni.app.data.model.MotiveHeading
+import com.vni.app.ui.joint.JointAccount
+import com.vni.app.ui.joint.JointCrypto
+import com.vni.app.ui.joint.JointRepository
+import com.vni.app.ui.joint.JointSyncManager
 import kotlinx.coroutines.delay
 
 /**
@@ -54,7 +69,8 @@ fun HomeTopMotiveBar(
     notificationsEnabled: Boolean,
     onToggleNotifications: () -> Unit,
     onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenJointMode: (() -> Unit)? = null
 ) {
     // Collect all categories and sentences
     val defaultCategories = remember {
@@ -76,7 +92,6 @@ fun HomeTopMotiveBar(
         )
     }
 
-    // Merge with user-defined motiveHeadings if available
     val categoriesMap = remember(motiveHeadings) {
         val map = mutableMapOf<String, List<Pair<String, String>>>()
         defaultCategories.forEach { (cat, list) ->
@@ -141,6 +156,8 @@ fun HomeTopMotiveBar(
         categoriesMap.entries.firstOrNull { it.value.contains(activeSentence) }?.key ?: activeCategory
     }
 
+    var showDisjointModal by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -162,15 +179,80 @@ fun HomeTopMotiveBar(
                 }
             )
 
-            // Right Action Buttons: Bell & Settings
+            // Right Action Buttons: Joint (Persons + Send), Bell & Settings
+            val context = LocalContext.current
+            val ownerPendingCount = remember(JointSyncManager.revisionState.intValue) {
+                JointSyncManager.pendingCountForActiveUser(context, JointCrypto.OWNER_USER_ID)
+            }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (onOpenJointMode != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF281354))
+                            .border(1.2.dp, Color(0xFF7C3AED), RoundedCornerShape(12.dp))
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onTap = { onOpenJointMode() },
+                                    onLongPress = { showDisjointModal = true }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Group,
+                            contentDescription = "Joint Account",
+                            tint = Color(0xFFFEF08A),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    // Send Sync Button beside Persons & Settings (Requirement 4 & Image 3)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (ownerPendingCount > 0) Color(0xFF34146B) else Color(0xFF130A2A))
+                            .border(
+                                width = if (ownerPendingCount > 0) 1.4.dp else 1.dp,
+                                color = if (ownerPendingCount > 0) Color(0xFFE879F9) else Color(0xFF381B6D),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                JointSyncManager.flushAllQueuesForUser(context, JointCrypto.OWNER_USER_ID) { count ->
+                                    val msg = if (count > 0) "Sent $count Joint update(s)!" else "All Joint updates already synced."
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send Joint Sync",
+                            tint = if (ownerPendingCount > 0) Color(0xFFE879F9) else Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        if (ownerPendingCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 4.dp, end = 4.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEC4899))
+                            )
+                        }
+                    }
+                }
+
                 // Bell (Notifications) Button
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF130A2A))
                         .border(1.dp, Color(0xFF381B6D), RoundedCornerShape(12.dp))
@@ -181,7 +263,7 @@ fun HomeTopMotiveBar(
                         imageVector = if (notificationsEnabled) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
                         contentDescription = "Notifications",
                         tint = if (notificationsEnabled) Color.White else Color(0xFF71717A),
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
 
                     // Glowing dot badge when notifications are ON
@@ -189,7 +271,7 @@ fun HomeTopMotiveBar(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 8.dp, end = 8.dp)
+                                .padding(top = 7.dp, end = 7.dp)
                                 .size(6.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFFC084FC))
@@ -201,7 +283,7 @@ fun HomeTopMotiveBar(
                 // Settings Button
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF130A2A))
                         .border(1.dp, Color(0xFF381B6D), RoundedCornerShape(12.dp))
@@ -339,6 +421,12 @@ fun HomeTopMotiveBar(
                 }
             }
         }
+    }
+
+    if (showDisjointModal) {
+        OwnerDisjointJointDialog(
+            onDismiss = { showDisjointModal = false }
+        )
     }
 }
 
@@ -483,6 +571,135 @@ private fun MotiveAtmosphereBackground(modifier: Modifier = Modifier) {
                     Color(0xFF080415)
                 )
             )
+        )
+    }
+}
+
+/**
+ * Dialog shown when holding the top Persons button in the Main Account (Requirement 9):
+ * Lists paired Joint Accounts and allows clean Disjointing.
+ */
+@Composable
+private fun OwnerDisjointJointDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var jointAccounts by remember {
+        mutableStateOf(JointRepository.loadCachedJointAccounts(context, JointCrypto.OWNER_USER_ID))
+    }
+    var confirmAccount by remember { mutableStateOf<JointAccount?>(null) }
+
+    DisposableEffect(Unit) {
+        val handle = JointRepository.observeMyJointAccounts(JointCrypto.OWNER_USER_ID) { list ->
+            jointAccounts = list
+            if (list.isNotEmpty()) {
+                JointRepository.saveCachedJointAccounts(context, JointCrypto.OWNER_USER_ID, list)
+            }
+        }
+        onDispose {
+            JointRepository.removeJointAccountsObserver(handle)
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF0F0724))
+                .border(1.5.dp, Color(0xFFA855F7), RoundedCornerShape(22.dp))
+                .padding(20.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Shared Joint Accounts",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Black
+                )
+                if (jointAccounts.isEmpty()) {
+                    Text(
+                        text = "No shared joint account is currently connected.",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 13.sp
+                    )
+                } else {
+                    jointAccounts.forEach { acc ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF1A0B38))
+                                .border(1.dp, Color(0xFF6B21A8), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${acc.user1FixedName} & ${acc.user2FixedName}",
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Partner: ${acc.getPartnerFixedName(JointCrypto.OWNER_USER_ID)}",
+                                    color = Color(0xFFC084FC),
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Button(
+                                onClick = { confirmAccount = acc },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF991B1B)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Disjoint", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = Color(0xFF94A3B8))
+                    }
+                }
+            }
+        }
+    }
+
+    confirmAccount?.let { acc ->
+        AlertDialog(
+            onDismissRequest = { confirmAccount = null },
+            containerColor = Color(0xFF14082D),
+            title = {
+                Text("Disjoint from ${acc.getPartnerFixedName(JointCrypto.OWNER_USER_ID)}?", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "Both you and ${acc.getPartnerFixedName(JointCrypto.OWNER_USER_ID)} will be disconnected from \"${acc.user1FixedName} & ${acc.user2FixedName}\".",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    JointRepository.disjointJointAccount(context, JointCrypto.OWNER_USER_ID, acc) { ok, msg ->
+                        if (ok) {
+                            jointAccounts = jointAccounts.filterNot { it.jointId == acc.jointId }
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    confirmAccount = null
+                }) {
+                    Text("Disjoint", color = Color(0xFFEF4444), fontWeight = FontWeight.Black)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAccount = null }) {
+                    Text("Cancel", color = Color(0xFF94A3B8))
+                }
+            }
         )
     }
 }

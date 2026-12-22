@@ -74,7 +74,8 @@ fun SettingsV2Screen(
     remindersCount: Int,
     viewModel: SimpleHomeViewModel,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSwitchAuthAccount: (() -> Unit)? = null
 ) {
     BackHandler { onDismiss() }
 
@@ -516,7 +517,7 @@ fun SettingsV2Screen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Current: Vni V1 • In-app updates without reinstalling",
+                                text = "Current: Vni v4.0 • In-app updates without reinstalling",
                                 color = Color(0xFF94A3B8),
                                 fontSize = 12.5.sp
                             )
@@ -553,6 +554,30 @@ fun SettingsV2Screen(
                                 text = "Updates",
                                 color = Color.White,
                                 fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (onSwitchAuthAccount != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF3F0D24))
+                                .border(1.2.dp, Color(0xFFF43F5E), RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onSwitchAuthAccount()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Log Out / Switch Account",
+                                color = Color(0xFFFCA5A5),
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }

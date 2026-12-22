@@ -213,7 +213,7 @@ fun HomeDateAndCountersBar(
                     }
                     val bigLabel = when (activeSectionType) {
                         "NOTICES" -> "Notices"
-                        "REMINDERS" -> "Reminders"
+                        "REMINDERS" -> "Remain"
                         "EVENTS" -> "Events"
                         else -> "Tasks"
                     }

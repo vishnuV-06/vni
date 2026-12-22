@@ -50,6 +50,16 @@
             android:name=".notifications.NotificationActionReceiver"
             android:exported="false" />
 
+        <!-- Broadcast receiver for Joint daily 23:00 (11:00 PM) auto-sync & cloud save -->
+        <receiver
+            android:name=".ui.joint.JointAutoSyncReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.vni.app.action.JOINT_DAILY_AUTO_SYNC_2300" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <!-- FileProvider for In-App APK Updates -->
         <provider
             android:name="androidx.core.content.FileProvider"

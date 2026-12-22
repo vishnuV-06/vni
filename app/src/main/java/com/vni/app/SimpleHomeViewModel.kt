@@ -84,7 +84,10 @@ data class HomeUiState(
     val historyCategories: List<String> = listOf("All", "Done", "Notes", "Money"),
     val doCategories: List<NoteCategory> = emptyList(),
     val chatCategories: List<ChatCategory> = emptyList(),
-    val calendarEvents: List<CalendarEvent> = emptyList()
+    val calendarEvents: List<CalendarEvent> = emptyList(),
+    val repeatItems: List<RepeatItem> = emptyList(),
+    val learnSections: List<String> = listOf("PRIMARY", "SECONDARY", "NORMAL"),
+    val learnItems: List<LearnItem> = emptyList()
 )
 
 /**
@@ -451,6 +454,9 @@ class SimpleHomeViewModel : ViewModel() {
         val countMoneyCategories = prefs?.getString("count_money_categories_json", null)?.let { stringSetFromJson(it) } ?: emptySet()
         val shortSaveCategories = prefs?.getString("short_save_money_categories_json", null)?.let { stringSetFromJson(it) } ?: emptySet()
         val calendarEvents = prefs?.getString("calendar_events_json", null)?.let { calendarEventsFromJson(it) } ?: emptyList()
+        val repeatItems = prefs?.getString("repeat_items_json", null)?.let { repeatItemsFromJson(it) } ?: emptyList()
+        val learnSections = prefs?.getString("learn_sections_json", null)?.let { stringListFromJson(it) } ?: listOf("PRIMARY", "SECONDARY", "NORMAL")
+        val learnItems = prefs?.getString("learn_items_json", null)?.let { learnItemsFromJson(it) } ?: emptyList()
 
         // Home tasks are strictly driven by the real tasks assigned for TODAY in Plan!
         tasks = buildHomeTasksFromDailyPlan(dailyAssignedPlanTasks, planV2Tasks)
@@ -508,7 +514,10 @@ class SimpleHomeViewModel : ViewModel() {
             historyCategories = historyCategories,
             doCategories = doCategories,
             chatCategories = chatCategories,
-            calendarEvents = calendarEvents
+            calendarEvents = calendarEvents,
+            repeatItems = repeatItems,
+            learnSections = learnSections,
+            learnItems = learnItems
         )
 
         if (!fromPrefsChange) {
@@ -551,6 +560,9 @@ class SimpleHomeViewModel : ViewModel() {
             .putString("count_money_categories_json", stringSetToJson(state.countMoneyCategories))
             .putString("short_save_money_categories_json", stringSetToJson(state.shortSaveCategories))
             .putString("calendar_events_json", calendarEventsToJson(state.calendarEvents))
+            .putString("repeat_items_json", repeatItemsToJson(state.repeatItems))
+            .putString("learn_sections_json", stringListToJson(state.learnSections))
+            .putString("learn_items_json", learnItemsToJson(state.learnItems))
             .putInt("money_balance", state.moneyBalance)
             .apply()
 
@@ -1494,18 +1506,182 @@ class SimpleHomeViewModel : ViewModel() {
 
     // ── V2 Note Categories & Topics Methods (Images 1, 2, 3, 4) ──
     fun addNoteCategory(section: String, name: String) {
+        addNoteCategoryTree(section = section, name = name, parentId = null, isFolder = false)
+    }
+
+    fun addNoteCategoryTree(section: String, name: String, parentId: Long? = null, isFolder: Boolean = false) {
         val cleanName = name.trim().uppercase()
         if (cleanName.isBlank()) return
         val current = _uiState.value.noteCategories.toMutableList()
-        val nextId = (current.maxOfOrNull { it.id } ?: 0L) + 1L
-        current.add(NoteCategory(id = nextId, section = section.uppercase(), name = cleanName, topics = emptyList()))
+        val nextId = ((current.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(System.currentTimeMillis())
+        current.add(
+            NoteCategory(
+                id = nextId,
+                section = section.uppercase(),
+                name = cleanName,
+                topics = emptyList(),
+                parentId = parentId,
+                isFolder = isFolder
+            )
+        )
         _uiState.value = _uiState.value.copy(noteCategories = current)
         saveAllState()
     }
 
     fun deleteNoteCategory(categoryId: Long) {
-        val current = _uiState.value.noteCategories.filter { it.id != categoryId }
+        val all = _uiState.value.noteCategories
+        val toRemove = mutableSetOf(categoryId)
+        var added: Boolean
+        do {
+            added = false
+            all.forEach { cat ->
+                if (cat.parentId != null && cat.parentId in toRemove && cat.id !in toRemove) {
+                    toRemove.add(cat.id)
+                    added = true
+                }
+            }
+        } while (added)
+        val current = all.filter { it.id !in toRemove }
         _uiState.value = _uiState.value.copy(noteCategories = current)
+        saveAllState()
+    }
+
+    // ── Repeat (Daily Discipline Checklists) Methods ───────────────────────────
+
+    fun addRepeatItem(name: String, isTwoLayer: Boolean) {
+        val clean = name.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = _uiState.value.repeatItems.toMutableList()
+        val nextId = ((current.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(System.currentTimeMillis())
+        current.add(RepeatItem(id = nextId, name = clean, isTwoLayer = isTwoLayer))
+        _uiState.value = _uiState.value.copy(repeatItems = current)
+        saveAllState()
+    }
+
+    fun updateRepeatItemName(id: Long, newName: String) {
+        val clean = newName.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = _uiState.value.repeatItems.map { if (it.id == id) it.copy(name = clean) else it }
+        _uiState.value = _uiState.value.copy(repeatItems = current)
+        saveAllState()
+    }
+
+    fun deleteRepeatItem(id: Long) {
+        val current = _uiState.value.repeatItems.filterNot { it.id == id }
+        _uiState.value = _uiState.value.copy(repeatItems = current)
+        saveAllState()
+    }
+
+    fun toggleRepeatItemToday(id: Long, dateKey: String = todayKey) {
+        val current = _uiState.value.repeatItems.map { item ->
+            if (item.id == id && !item.isTwoLayer) {
+                val updatedDates = if (dateKey in item.completedDates) item.completedDates - dateKey else item.completedDates + dateKey
+                item.copy(completedDates = updatedDates)
+            } else item
+        }
+        _uiState.value = _uiState.value.copy(repeatItems = current)
+        saveAllState()
+    }
+
+    fun addRepeatSubItem(repeatId: Long, title: String) {
+        val clean = title.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = _uiState.value.repeatItems.map { item ->
+            if (item.id == repeatId) {
+                val nextSubId = ((item.subItems.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(System.currentTimeMillis())
+                item.copy(subItems = item.subItems + RepeatSubItem(id = nextSubId, title = clean))
+            } else item
+        }
+        _uiState.value = _uiState.value.copy(repeatItems = current)
+        saveAllState()
+    }
+
+    fun updateRepeatSubItemTitle(repeatId: Long, subId: Long, newTitle: String) {
+        val clean = newTitle.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = _uiState.value.repeatItems.map { item ->
+            if (item.id == repeatId) {
+                item.copy(subItems = item.subItems.map { sub -> if (sub.id == subId) sub.copy(title = clean) else sub })
+            } else item
+        }
+        _uiState.value = _uiState.value.copy(repeatItems = current)
+        saveAllState()
+    }
+
+    fun deleteRepeatSubItem(repeatId: Long, subId: Long) {
+        val current = _uiState.value.repeatItems.map { item ->
+            if (item.id == repeatId) {
+                item.copy(subItems = item.subItems.filterNot { it.id == subId })
+            } else item
+        }
+        _uiState.value = _uiState.value.copy(repeatItems = current)
+        saveAllState()
+    }
+
+    fun toggleRepeatSubItemToday(repeatId: Long, subId: Long, dateKey: String = todayKey) {
+        val current = _uiState.value.repeatItems.map { item ->
+            if (item.id == repeatId) {
+                item.copy(subItems = item.subItems.map { sub ->
+                    if (sub.id == subId) {
+                        val updatedDates = if (dateKey in sub.completedDates) sub.completedDates - dateKey else sub.completedDates + dateKey
+                        sub.copy(completedDates = updatedDates)
+                    } else sub
+                })
+            } else item
+        }
+        _uiState.value = _uiState.value.copy(repeatItems = current)
+        saveAllState()
+    }
+
+    // ── Learn Section (Primary / Secondary / Normal / Custom) Methods ──────────
+
+    fun addLearnSection(name: String) {
+        val clean = name.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = _uiState.value.learnSections
+        if (current.none { it.equals(clean, ignoreCase = true) }) {
+            _uiState.value = _uiState.value.copy(learnSections = current + clean)
+            saveAllState()
+        }
+    }
+
+    fun deleteLearnSection(name: String) {
+        val remainingSections = _uiState.value.learnSections.filterNot { it.equals(name, ignoreCase = true) }
+        val remainingItems = _uiState.value.learnItems.filterNot { it.section.equals(name, ignoreCase = true) }
+        _uiState.value = _uiState.value.copy(
+            learnSections = if (remainingSections.isEmpty()) listOf("NORMAL") else remainingSections,
+            learnItems = remainingItems
+        )
+        saveAllState()
+    }
+
+    fun addLearnItem(section: String, title: String) {
+        val clean = title.trim()
+        if (clean.isBlank()) return
+        val current = _uiState.value.learnItems.toMutableList()
+        val nextId = ((current.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(System.currentTimeMillis())
+        current.add(LearnItem(id = nextId, section = section.uppercase(), title = clean, isCompleted = false))
+        _uiState.value = _uiState.value.copy(learnItems = current)
+        saveAllState()
+    }
+
+    fun updateLearnItemTitle(id: Long, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isBlank()) return
+        val current = _uiState.value.learnItems.map { if (it.id == id) it.copy(title = clean) else it }
+        _uiState.value = _uiState.value.copy(learnItems = current)
+        saveAllState()
+    }
+
+    fun deleteLearnItem(id: Long) {
+        val current = _uiState.value.learnItems.filterNot { it.id == id }
+        _uiState.value = _uiState.value.copy(learnItems = current)
+        saveAllState()
+    }
+
+    fun toggleLearnItemCompleted(id: Long) {
+        val current = _uiState.value.learnItems.map { if (it.id == id) it.copy(isCompleted = !it.isCompleted) else it }
+        _uiState.value = _uiState.value.copy(learnItems = current)
         saveAllState()
     }
 
@@ -2189,6 +2365,8 @@ class SimpleHomeViewModel : ViewModel() {
             obj.put("id", cat.id)
             obj.put("section", cat.section)
             obj.put("name", cat.name)
+            if (cat.parentId != null) obj.put("parentId", cat.parentId)
+            obj.put("isFolder", cat.isFolder)
             val topicsArr = JSONArray()
             for (top in cat.topics) {
                 val topObj = JSONObject()
@@ -2232,7 +2410,9 @@ class SimpleHomeViewModel : ViewModel() {
                         id = obj.getLong("id"),
                         section = obj.getString("section"),
                         name = obj.getString("name"),
-                        topics = topicsList
+                        topics = topicsList,
+                        parentId = if (obj.has("parentId") && !obj.isNull("parentId")) obj.optLong("parentId") else null,
+                        isFolder = obj.optBoolean("isFolder", false)
                     )
                 )
             }
@@ -3142,7 +3322,95 @@ class SimpleHomeViewModel : ViewModel() {
         root.put("unitasks_json", uniTasksToJson(s.uniTasks))
         root.put("chat_categories_json", chatCategoriesToJson(s.chatCategories))
         root.put("count_money_categories_json", stringSetToJson(s.countMoneyCategories))
+        root.put("repeat_items_json", repeatItemsToJson(s.repeatItems))
+        root.put("learn_sections_json", stringListToJson(s.learnSections))
+        root.put("learn_items_json", learnItemsToJson(s.learnItems))
         return root.toString()
+    }
+
+    private fun repeatItemsToJson(list: List<RepeatItem>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            val obj = JSONObject()
+            obj.put("id", item.id)
+            obj.put("name", item.name)
+            obj.put("isTwoLayer", item.isTwoLayer)
+            obj.put("completedDates", JSONArray(item.completedDates.toList()))
+            val subArr = JSONArray()
+            item.subItems.forEach { sub ->
+                val sObj = JSONObject()
+                sObj.put("id", sub.id)
+                sObj.put("title", sub.title)
+                sObj.put("completedDates", JSONArray(sub.completedDates.toList()))
+                subArr.put(sObj)
+            }
+            obj.put("subItems", subArr)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun repeatItemsFromJson(jsonStr: String): List<RepeatItem>? {
+        return try {
+            val arr = JSONArray(jsonStr)
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                val cArr = obj.optJSONArray("completedDates") ?: JSONArray()
+                val dates = (0 until cArr.length()).map { idx -> cArr.optString(idx) }.filter { it.isNotBlank() }.toSet()
+                val subArr = obj.optJSONArray("subItems") ?: JSONArray()
+                val subs = (0 until subArr.length()).map { j ->
+                    val sObj = subArr.getJSONObject(j)
+                    val scArr = sObj.optJSONArray("completedDates") ?: JSONArray()
+                    val sDates = (0 until scArr.length()).map { k -> scArr.optString(k) }.filter { it.isNotBlank() }.toSet()
+                    RepeatSubItem(
+                        id = sObj.optLong("id", System.currentTimeMillis() + j),
+                        title = sObj.optString("title", ""),
+                        completedDates = sDates
+                    )
+                }
+                RepeatItem(
+                    id = obj.optLong("id", System.currentTimeMillis() + i),
+                    name = obj.optString("name", ""),
+                    isTwoLayer = obj.optBoolean("isTwoLayer", false),
+                    subItems = subs,
+                    completedDates = dates
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun learnItemsToJson(list: List<LearnItem>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            val obj = JSONObject()
+            obj.put("id", item.id)
+            obj.put("section", item.section)
+            obj.put("title", item.title)
+            obj.put("isCompleted", item.isCompleted)
+            obj.put("createdAt", item.createdAt)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun learnItemsFromJson(jsonStr: String): List<LearnItem>? {
+        return try {
+            val arr = JSONArray(jsonStr)
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                LearnItem(
+                    id = obj.optLong("id", System.currentTimeMillis() + i),
+                    section = obj.optString("section", "PRIMARY"),
+                    title = obj.optString("title", ""),
+                    isCompleted = obj.optBoolean("isCompleted", false),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun importBackupJson(jsonStr: String): Boolean {
@@ -3160,6 +3428,9 @@ class SimpleHomeViewModel : ViewModel() {
             val restoredUniTasks = root.optString("unitasks_json").takeIf { it.isNotEmpty() }?.let { uniTasksFromJson(it) } ?: _uiState.value.uniTasks
             val restoredChat = root.optString("chat_categories_json").takeIf { it.isNotEmpty() }?.let { chatCategoriesFromJson(it) } ?: _uiState.value.chatCategories
             val restoredCountMoney = root.optString("count_money_categories_json").takeIf { it.isNotEmpty() }?.let { stringSetFromJson(it) } ?: _uiState.value.countMoneyCategories
+            val restoredRepeat = root.optString("repeat_items_json").takeIf { it.isNotEmpty() }?.let { repeatItemsFromJson(it) } ?: _uiState.value.repeatItems
+            val restoredLearnSections = root.optString("learn_sections_json").takeIf { it.isNotEmpty() }?.let { stringListFromJson(it) } ?: _uiState.value.learnSections
+            val restoredLearnItems = root.optString("learn_items_json").takeIf { it.isNotEmpty() }?.let { learnItemsFromJson(it) } ?: _uiState.value.learnItems
 
             _uiState.value = _uiState.value.copy(
                 tasks = restoredTasks,
@@ -3174,7 +3445,10 @@ class SimpleHomeViewModel : ViewModel() {
                 dailyAssignedPlanTasks = restoredDailyTasks,
                 uniTasks = restoredUniTasks,
                 chatCategories = restoredChat,
-                countMoneyCategories = restoredCountMoney
+                countMoneyCategories = restoredCountMoney,
+                repeatItems = restoredRepeat,
+                learnSections = restoredLearnSections,
+                learnItems = restoredLearnItems
             )
             saveAllState()
             true
@@ -3217,9 +3491,11 @@ class SimpleHomeViewModel : ViewModel() {
             val backupData = exportBackupJson()
             val db = com.google.firebase.database.FirebaseDatabase.getInstance()
             val ref = db.getReference("backups").child(sanitized)
+            val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: ""
             val map = mapOf(
                 "timestamp" to System.currentTimeMillis(),
                 "email" to email,
+                "authUid" to uid,
                 "data" to backupData
             )
             ref.setValue(map)
@@ -3260,6 +3536,10 @@ class SimpleHomeViewModel : ViewModel() {
 
             val db = com.google.firebase.database.FirebaseDatabase.getInstance()
             val accountRef = db.getReference("accounts").child(accountKey)
+            val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: ""
+            if (uid.isNotBlank()) {
+                accountRef.child("authUid").setValue(uid)
+            }
 
             accountRef.child("backups").child(backupId).setValue(backupMap)
                 .addOnSuccessListener {
@@ -3336,76 +3616,98 @@ class SimpleHomeViewModel : ViewModel() {
     fun checkFirebaseAccountLogin(loginInput: String, onResult: (exists: Boolean, accountKey: String?, accountData: Map<String, Any>?) -> Unit) {
         val trimmed = loginInput.trim()
         val sanitized = sanitizeKey(trimmed)
+        val unameSanitized = trimmed.lowercase().replace(" ", "").replace(".", "_")
         val db = com.google.firebase.database.FirebaseDatabase.getInstance()
-        val accountsRef = db.getReference("accounts")
 
-        accountsRef.get().addOnSuccessListener { snapshot ->
-            if (!snapshot.exists() || !snapshot.hasChildren()) {
-                onResult(false, null, null)
-                return@addOnSuccessListener
-            }
-            for (child in snapshot.children) {
-                val email = child.child("email").getValue(String::class.java) ?: ""
-                val username = child.child("username").getValue(String::class.java) ?: ""
-                val name = child.child("name").getValue(String::class.java) ?: ""
-                val key = child.key ?: ""
+        fun extractAccount(snapshot: com.google.firebase.database.DataSnapshot): Map<String, Any> = mutableMapOf<String, Any>(
+            "email" to (snapshot.child("email").getValue(String::class.java) ?: ""),
+            "username" to (snapshot.child("username").getValue(String::class.java) ?: ""),
+            "name" to (snapshot.child("name").getValue(String::class.java) ?: ""),
+            "securityKey" to (snapshot.child("securityKey").getValue(String::class.java) ?: ""),
+            "pattern" to (snapshot.child("pattern").getValue(String::class.java) ?: "")
+        )
 
-                if (email.equals(trimmed, ignoreCase = true) ||
-                    username.equals(trimmed, ignoreCase = true) ||
-                    name.equals(trimmed, ignoreCase = true) ||
-                    key.equals(sanitized, ignoreCase = true)
-                ) {
-                    val map = mutableMapOf<String, Any>()
-                    map["email"] = email
-                    map["username"] = username
-                    map["name"] = name
-                    map["securityKey"] = child.child("securityKey").getValue(String::class.java) ?: ""
-                    map["pattern"] = child.child("pattern").getValue(String::class.java) ?: ""
-                    onResult(true, key, map)
-                    return@addOnSuccessListener
-                }
-            }
-            onResult(false, null, null)
-        }.addOnFailureListener {
-            // Check local account fallback
+        fun fallbackLocal() {
             val prefs = VniApplication.instance.getSharedPreferences("vni_google_auth", Context.MODE_PRIVATE)
             val localEmail = prefs.getString("account_email", "") ?: ""
             val localUser = prefs.getString("account_username", "") ?: ""
             if ((localEmail.isNotEmpty() && localEmail.equals(trimmed, ignoreCase = true)) ||
                 (localUser.isNotEmpty() && localUser.equals(trimmed, ignoreCase = true))
             ) {
-                val map = mutableMapOf<String, Any>()
-                map["email"] = localEmail
-                map["username"] = localUser
-                map["name"] = prefs.getString("account_name", "User") ?: "User"
-                map["securityKey"] = prefs.getString("security_key_text", "") ?: ""
-                map["pattern"] = prefs.getString("account_pattern", "") ?: ""
+                val map = mutableMapOf<String, Any>(
+                    "email" to localEmail,
+                    "username" to localUser,
+                    "name" to (prefs.getString("account_name", "User") ?: "User"),
+                    "securityKey" to (prefs.getString("security_key_text", "") ?: ""),
+                    "pattern" to (prefs.getString("account_pattern", "") ?: "")
+                )
                 onResult(true, sanitizeKey(localEmail), map)
             } else {
                 onResult(false, null, null)
             }
         }
+
+        // Lookup by exact email key first (no broad parent read needed)
+        db.getReference("accounts").child(sanitized).get().addOnSuccessListener { snap ->
+            if (snap.exists()) {
+                val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: ""
+                if (uid.isNotBlank() && !snap.child("authUid").exists()) {
+                    snap.ref.child("authUid").setValue(uid)
+                }
+                onResult(true, sanitized, extractAccount(snap))
+            } else {
+                // Lookup via username index
+                db.getReference("account_usernames").child(unameSanitized).child("accountKey").get()
+                    .addOnSuccessListener { idxSnap ->
+                        val mappedKey = idxSnap.getValue(String::class.java)
+                        if (mappedKey.isNullOrBlank()) {
+                            fallbackLocal()
+                        } else {
+                            db.getReference("accounts").child(mappedKey).get().addOnSuccessListener { accSnap ->
+                                if (accSnap.exists()) {
+                                    onResult(true, mappedKey, extractAccount(accSnap))
+                                } else {
+                                    fallbackLocal()
+                                }
+                            }.addOnFailureListener { fallbackLocal() }
+                        }
+                    }.addOnFailureListener { fallbackLocal() }
+            }
+        }.addOnFailureListener {
+            fallbackLocal()
+        }
     }
 
     fun createFirebaseAccount(name: String, email: String, username: String, pattern: String, securityKey: String, onComplete: (Boolean, String?) -> Unit) {
         val accountKey = sanitizeKey(email)
+        val cleanUname = username.trim().lowercase().replace(" ", "")
+        val unameKey = cleanUname.replace(".", "_")
         val db = com.google.firebase.database.FirebaseDatabase.getInstance()
         val accountRef = db.getReference("accounts").child(accountKey)
+        val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: ""
 
         accountRef.get().addOnSuccessListener { snapshot ->
             if (snapshot.exists()) {
                 onComplete(false, "Account with this Gmail already exists. Please switch to Log In.")
             } else {
-                val accountMap = mapOf(
+                val accountMap = mutableMapOf<String, Any>(
                     "name" to name.trim(),
                     "email" to email.trim(),
-                    "username" to username.trim().lowercase().replace(" ", ""),
+                    "username" to cleanUname,
                     "pattern" to pattern.trim(),
                     "securityKey" to securityKey.trim(),
                     "createdAt" to System.currentTimeMillis()
                 )
+                if (uid.isNotBlank()) accountMap["authUid"] = uid
                 accountRef.setValue(accountMap)
-                    .addOnSuccessListener { onComplete(true, null) }
+                    .addOnSuccessListener {
+                        if (unameKey.isNotBlank()) {
+                            val idxMap = mutableMapOf<String, Any>("accountKey" to accountKey)
+                            if (uid.isNotBlank()) idxMap["authUid"] = uid
+                            db.getReference("account_usernames").child(unameKey).setValue(idxMap)
+                        }
+                        onComplete(true, null)
+                    }
                     .addOnFailureListener { e -> onComplete(false, e.localizedMessage) }
             }
         }.addOnFailureListener { e ->

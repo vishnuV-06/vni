@@ -190,7 +190,34 @@ data class NoteCategory(
     val id: Long = 0,
     val section: String = "GENERAL", // "GENERAL", "PRIMARY", "PRIVATE"
     val name: String,
-    val topics: List<NoteTopic> = emptyList()
+    val topics: List<NoteTopic> = emptyList(),
+    val parentId: Long? = null,
+    val isFolder: Boolean = false
+)
+
+/** Sub-heading inside a 2-layer Repeat item */
+data class RepeatSubItem(
+    val id: Long = 0,
+    val title: String,
+    val completedDates: Set<String> = emptySet() // "yyyy-MM-dd"
+)
+
+/** Daily Repeat checklist item (1 layer = direct tick, 2 layer = sub-headings ticks) */
+data class RepeatItem(
+    val id: Long = 0,
+    val name: String,
+    val isTwoLayer: Boolean = false,
+    val subItems: List<RepeatSubItem> = emptyList(),
+    val completedDates: Set<String> = emptySet() // "yyyy-MM-dd" for 1-layer items
+)
+
+/** Heading inside Notes -> Learn tab (Primary / Secondary / Normal / Custom) */
+data class LearnItem(
+    val id: Long = 0,
+    val section: String = "PRIMARY",
+    val title: String,
+    val isCompleted: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 /** Scheduled task or unitask allocation within a section of a day plan (Image 1 & 3) */

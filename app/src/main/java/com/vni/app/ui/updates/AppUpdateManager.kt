@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -15,24 +17,30 @@ import com.google.firebase.database.ValueEventListener
 import com.vni.app.data.model.AppVersionItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 object AppUpdateManager {
+
+    private const val LATEST_APK_URL = "https://github.com/vishnuV-06/vni/releases/latest/download/vni-v3.apk"
+    private const val GITHUB_LATEST_API = "https://api.github.com/repos/vishnuV-06/vni/releases/latest"
 
     val defaultVersions = listOf(
         AppVersionItem(
             versionKey = "v1",
             versionName = "Vni V1",
-            versionCode = 1,
-            lastUpdatedDate = "22/07/26",
-            sizeText = "4.4 MB",
-            downloadUrl = "https://raw.githubusercontent.com/vni/releases/main/vni-v1.apk",
+            versionCode = 4,
+            lastUpdatedDate = "22/12/26",
+            sizeText = "5.3 MB",
+            downloadUrl = LATEST_APK_URL,
             hasUpload = true,
-            isCurrent = false
+            isCurrent = true
         ),
         AppVersionItem(
             versionKey = "v2",
@@ -40,7 +48,7 @@ object AppUpdateManager {
             versionCode = 2,
             lastUpdatedDate = "17/11/26",
             sizeText = "4.4 MB",
-            downloadUrl = "https://raw.githubusercontent.com/vni/releases/main/vni-v2.apk",
+            downloadUrl = LATEST_APK_URL,
             hasUpload = true,
             isCurrent = false
         ),
@@ -48,40 +56,148 @@ object AppUpdateManager {
             versionKey = "v3",
             versionName = "Vni V3",
             versionCode = 3,
-            lastUpdatedDate = "17/11/26",
-            sizeText = "4.4 MB",
-            downloadUrl = "https://github.com/vishnuV-06/vni/releases/latest/download/vni-v3.apk",
+            lastUpdatedDate = "12/12/26",
+            sizeText = "5.2 MB",
+            downloadUrl = LATEST_APK_URL,
             hasUpload = true,
-            isCurrent = true
+            isCurrent = false
         )
     )
 
     /**
-     * Seeds or refreshes the version catalog from Firebase Realtime Database,
-     * ensuring real release dates (V2 = 17/11/26) and current version state.
+     * Fetches the latest published GitHub Release metadata so Refresh works even if Firebase is stale.
+     */
+    private fun fetchLatestGitHubReleaseInfo(): AppVersionItem? {
+        return try {
+            val conn = (URL(GITHUB_LATEST_API).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "VNI-Android-App")
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return null
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val json = JSONObject(body)
+            val tag = json.optString("tag_name", "").trim()
+            val match = Regex("""^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?""").find(tag) ?: return null
+            val major = match.groupValues[1].toIntOrNull() ?: return null
+            val minor = match.groupValues[2].toIntOrNull() ?: 0
+            val patch = match.groupValues[3].toIntOrNull() ?: 0
+            val code = if (minor == 0 && patch == 0) major else (major * 10 + minor)
+            val slotNum = ((code - 1).coerceAtLeast(0) % 3) + 1
+            val versionKey = "v$slotNum"
+
+            val publishedRaw = json.optString("published_at", "")
+            val formattedDate = try {
+                val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ENGLISH).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = parser.parse(publishedRaw)
+                if (parsed != null) SimpleDateFormat("dd/MM/yy", Locale.ENGLISH).format(parsed) else "22/12/26"
+            } catch (_: Exception) {
+                "22/12/26"
+            }
+
+            var apkUrl = LATEST_APK_URL
+            var sizeMbText = "5.3 MB"
+            val assets = json.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name", "")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        val dl = asset.optString("browser_download_url", "")
+                        if (dl.isNotBlank()) apkUrl = dl
+                        val bytes = asset.optLong("size", 0L)
+                        if (bytes > 0L) {
+                            sizeMbText = String.format(Locale.ENGLISH, "%.1f MB", bytes / (1024.0 * 1024.0))
+                        }
+                        break
+                    }
+                }
+            }
+
+            AppVersionItem(
+                versionKey = versionKey,
+                versionName = "Vni V$slotNum",
+                versionCode = code,
+                lastUpdatedDate = formattedDate,
+                sizeText = sizeMbText,
+                downloadUrl = apkUrl,
+                hasUpload = true,
+                isCurrent = true
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Seeds missing/older version entries to Firebase RTDB (never downgrades newer cloud versions)
+     * and merges GitHub Releases metadata when refreshing.
      */
     fun syncWithFirebase(forceRefresh: Boolean = false, onVersionsLoaded: (List<AppVersionItem>) -> Unit) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val finishWithGitHubMerge = { baseList: List<AppVersionItem> ->
+            if (!forceRefresh) {
+                onVersionsLoaded(baseList)
+            } else {
+                Thread {
+                    val ghLatest = fetchLatestGitHubReleaseInfo()
+                    val merged = if (ghLatest != null) {
+                        val maxKnownCode = baseList.maxOfOrNull { it.versionCode } ?: 0
+                        if (ghLatest.versionCode >= maxKnownCode) {
+                            baseList.map { existing ->
+                                if (existing.versionKey == ghLatest.versionKey) {
+                                    ghLatest.copy(versionCode = maxOf(existing.versionCode, ghLatest.versionCode))
+                                } else {
+                                    existing.copy(isCurrent = false)
+                                }
+                            }.let { updated ->
+                                if (updated.any { it.versionKey == ghLatest.versionKey }) updated
+                                else updated + ghLatest
+                            }.sortedBy { it.versionCode }
+                        } else {
+                            baseList
+                        }
+                    } else {
+                        baseList
+                    }
+                    mainHandler.post { onVersionsLoaded(merged) }
+                }.start()
+            }
+        }
+
         try {
             val db = FirebaseDatabase.getInstance()
             val ref = db.getReference("app_updates")
 
             ref.addListenerForSingleValueEvent(object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
-                    if (!snapshot.exists() || snapshot.childrenCount == 0L || forceRefresh) {
-                        // Seed or update versions to Firebase
+                    val isSignedInOwner = com.vni.app.ui.joint.JointRepository.isFirebaseAuthSignedIn()
+                    if (isSignedInOwner) {
+                        // Only seed missing or strictly older slots; never overwrite newer releases
                         defaultVersions.forEach { item ->
-                            ref.child(item.versionKey).setValue(
-                                mapOf(
-                                    "versionKey" to item.versionKey,
-                                    "versionName" to item.versionName,
-                                    "versionCode" to item.versionCode,
-                                    "lastUpdatedDate" to item.lastUpdatedDate,
-                                    "sizeText" to item.sizeText,
-                                    "downloadUrl" to item.downloadUrl,
-                                    "hasUpload" to item.hasUpload,
-                                    "isCurrent" to item.isCurrent
+                            val remoteNode = snapshot.child(item.versionKey)
+                            val remoteCode = remoteNode.child("versionCode").getValue(Long::class.java)?.toInt() ?: 0
+                            if (!remoteNode.exists() || remoteCode < item.versionCode) {
+                                ref.child(item.versionKey).setValue(
+                                    mapOf(
+                                        "versionKey" to item.versionKey,
+                                        "versionName" to item.versionName,
+                                        "versionCode" to item.versionCode,
+                                        "lastUpdatedDate" to item.lastUpdatedDate,
+                                        "sizeText" to item.sizeText,
+                                        "downloadUrl" to item.downloadUrl,
+                                        "hasUpload" to item.hasUpload,
+                                        "isCurrent" to item.isCurrent
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
 
@@ -90,24 +206,23 @@ object AppUpdateManager {
                         for (child in snapshot.children) {
                             val vKey = child.child("versionKey").getValue(String::class.java) ?: child.key ?: "v1"
                             val vName = child.child("versionName").getValue(String::class.java) ?: "Vni ${vKey.uppercase()}"
-                            val vCode = child.child("versionCode").getValue(Long::class.java)?.toInt() ?: 1
+                            var vCode = child.child("versionCode").getValue(Long::class.java)?.toInt() ?: 1
                             var lDate = child.child("lastUpdatedDate").getValue(String::class.java) ?: ""
-                            // Ensure real release date for V2 is reflected
+                            if (vKey == "v1" && vCode < 4) {
+                                vCode = 4
+                                lDate = "22/12/26"
+                            }
                             if (vKey == "v2" && (lDate.isBlank() || lDate == "18/08/26")) {
                                 lDate = "17/11/26"
-                                ref.child("v2").child("lastUpdatedDate").setValue("17/11/26")
-                                ref.child("v2").child("isCurrent").setValue(true)
                             }
-                            val size = child.child("sizeText").getValue(String::class.java) ?: "4.4 MB"
+                            val size = if (vKey == "v1" && vCode == 4) "5.3 MB"
+                            else child.child("sizeText").getValue(String::class.java) ?: "5.2 MB"
                             var url = child.child("downloadUrl").getValue(String::class.java) ?: ""
-                            if (vKey == "v3") {
-                                if (url.isBlank() || url.contains("raw.githubusercontent") || url.contains("example.com")) {
-                                    url = "https://github.com/vishnuV-06/vni/releases/latest/download/vni-v3.apk"
-                                    ref.child("v3").child("downloadUrl").setValue(url)
-                                }
+                            if (url.isBlank() || url.contains("raw.githubusercontent") || url.contains("example.com")) {
+                                url = LATEST_APK_URL
                             }
                             val hasUp = child.child("hasUpload").getValue(Boolean::class.java) ?: (lDate.isNotBlank())
-                            val isCur = child.child("isCurrent").getValue(Boolean::class.java) ?: (vKey == "v2")
+                            val isCur = child.child("isCurrent").getValue(Boolean::class.java) ?: false
 
                             list.add(
                                 AppVersionItem(
@@ -124,21 +239,21 @@ object AppUpdateManager {
                         }
                         if (list.isNotEmpty()) {
                             list.sortBy { it.versionCode }
-                            onVersionsLoaded(list)
+                            finishWithGitHubMerge(list)
                         } else {
-                            onVersionsLoaded(defaultVersions)
+                            finishWithGitHubMerge(defaultVersions)
                         }
                     } else {
-                        onVersionsLoaded(defaultVersions)
+                        finishWithGitHubMerge(defaultVersions)
                     }
                 }
 
                 override fun onCancelled(error: DatabaseError) {
-                    onVersionsLoaded(defaultVersions)
+                    finishWithGitHubMerge(defaultVersions)
                 }
             })
         } catch (e: Exception) {
-            onVersionsLoaded(defaultVersions)
+            finishWithGitHubMerge(defaultVersions)
         }
     }
 
@@ -203,8 +318,10 @@ object AppUpdateManager {
             ?: context.filesDir
         val targetFile = File(destDir, "vni_update_${version.versionKey}.apk")
 
-        val effectiveUrl = if (version.versionKey == "v3" &&
-            (version.downloadUrl.isBlank() || version.downloadUrl.contains("raw.githubusercontent") || version.downloadUrl.contains("example.com"))
+        val effectiveUrl = if (
+            version.downloadUrl.isBlank() ||
+            version.downloadUrl.contains("raw.githubusercontent") ||
+            version.downloadUrl.contains("example.com")
         ) {
             "https://github.com/vishnuV-06/vni/releases/latest/download/vni-v3.apk"
         } else {

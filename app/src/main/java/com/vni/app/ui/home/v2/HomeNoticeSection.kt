@@ -5,8 +5,11 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +62,7 @@ fun HomeNoticeSection(
     onCompleteReminder: (Long) -> Unit,
     onCompleteNotice: (Long) -> Unit,
     onSidebarOpen: () -> Unit,
+    displayMode: String = "ALL", // "ALL", "NOTICES_ONLY", "REMINDERS_ONLY"
     modifier: Modifier = Modifier
 ) {
     // Current time ticker for live countdown timers
@@ -89,101 +93,107 @@ fun HomeNoticeSection(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // ── 1. Remind Header Button Pill ──
-            DraggableAddPill(
-                title = "Remind",
-                icon = Icons.Outlined.Notifications,
-                onTrigger = onAddReminder
-            )
+            if (displayMode == "ALL" || displayMode == "REMINDERS_ONLY") {
+                // ── 1. Remind Header Button Pill (Remain Section) ──
+                DraggableAddPill(
+                    title = "Remain",
+                    icon = Icons.Outlined.Notifications,
+                    onTrigger = onAddReminder
+                )
 
-            // ── 2. Reminders List ──
-            if (reminders.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "No active reminders",
-                        color = Color(0xFF6B7280),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    reminders.forEach { reminder ->
-                        key(reminder.id) {
-                            ReminderCardItem(
-                                reminder = reminder,
-                                currentTimeMillis = currentTimeMillis,
-                                onComplete = { onCompleteReminder(reminder.id) }
-                            )
+                // ── 2. Reminders List ──
+                if (reminders.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No active remain items",
+                            color = Color(0xFF6B7280),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        reminders.forEach { reminder ->
+                            key(reminder.id) {
+                                ReminderCardItem(
+                                    reminder = reminder,
+                                    currentTimeMillis = currentTimeMillis,
+                                    onComplete = { onCompleteReminder(reminder.id) }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
+            if (displayMode == "ALL") {
+                Spacer(Modifier.height(4.dp))
+            }
 
-            // ── 3. Notice Header Button Pill ──
-            DraggableAddPill(
-                title = "Notice",
-                icon = Icons.Outlined.Layers,
-                onTrigger = onAddNotice
-            )
+            if (displayMode == "ALL" || displayMode == "NOTICES_ONLY") {
+                // ── 3. Notice Header Button Pill ──
+                DraggableAddPill(
+                    title = "Notice",
+                    icon = Icons.Outlined.Layers,
+                    onTrigger = onAddNotice
+                )
 
-            // ── 4. Notices 2-Column Grid ──
-            if (regularNotices.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "No active notices",
-                        color = Color(0xFF6B7280),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            } else {
-                val chunkedNotices = regularNotices.chunked(2)
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    chunkedNotices.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            rowItems.forEach { notice ->
-                                Box(modifier = Modifier.weight(1f)) {
-                                    key(notice.id) {
-                                        NoticeCardItem(
-                                            notice = notice,
-                                            onComplete = { onCompleteNotice(notice.id) }
-                                        )
+                // ── 4. Notices 2-Column Compact Grid (hold 1s to achieve, no "x") ──
+                if (regularNotices.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No active notices",
+                            color = Color(0xFF6B7280),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                } else {
+                    val chunkedNotices = regularNotices.chunked(2)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        chunkedNotices.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowItems.forEach { notice ->
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        key(notice.id) {
+                                            NoticeCardItem(
+                                                notice = notice,
+                                                onComplete = { onCompleteNotice(notice.id) }
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            if (rowItems.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
+                                if (rowItems.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -479,113 +489,71 @@ private fun NoticeCardItem(
     }
 
     if (!isDismissed || cardAlpha.value > 0f) {
+        val currentOnDismissTrigger by rememberUpdatedState(triggerDismissAnimation)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 120.dp)
                 .offset { IntOffset(0, cardOffsetY.value.roundToInt()) }
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(Color(0xFF14082D), Color(0xFF0F0624))
                     )
                 )
-                .border(1.2.dp, Color(0xFF581C87).copy(alpha = 0.8f), RoundedCornerShape(18.dp))
-                .padding(14.dp)
+                .border(1.2.dp, Color(0xFF581C87).copy(alpha = 0.8f), RoundedCornerShape(14.dp))
+                .pointerInput(notice.id) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        val up = withTimeoutOrNull(1000L) {
+                            waitForUpOrCancellation()
+                        }
+                        if (up == null) {
+                            // Held >= 1 second -> move notice to Achieve (completed history)
+                            currentOnDismissTrigger()
+                        }
+                    }
+                }
+                .padding(horizontal = 11.dp, vertical = 8.dp)
         ) {
             Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                // Top: Title and Subtitle
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = notice.title,
                         color = Color.White,
-                        fontSize = 14.5.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (deadlineBadgeLabel.isNotBlank() && !deadlineBadgeLabel.equals("Today", ignoreCase = true)) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = deadlineBadgeLabel,
+                            color = Color(0xFFC084FC),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
 
+                if (notice.subtitle.isNotBlank() && !notice.subtitle.equals("Added just now", ignoreCase = true)) {
                     Text(
                         text = notice.subtitle,
                         color = Color(0xFFCBD5E1),
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Normal,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                // Bottom Right: Deadline Badge ("Today \n ✕")
-                // Draggable downwards to complete
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .offset { IntOffset(0, badgeDragY.value.roundToInt()) }
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures(
-                                onDragEnd = {
-                                    coroutineScope.launch {
-                                        if (badgeDragY.value > 45f) {
-                                            triggerDismissAnimation()
-                                        } else {
-                                            badgeDragY.animateTo(
-                                                0f,
-                                                spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessLow
-                                                )
-                                            )
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    coroutineScope.launch { badgeDragY.animateTo(0f) }
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val newOffset = (badgeDragY.value + dragAmount).coerceIn(0f, 100f)
-                                    coroutineScope.launch { badgeDragY.snapTo(newOffset) }
-                                }
-                            )
-                        }
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF220D45))
-                        .border(1.dp, Color(0xFFA855F7), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = deadlineBadgeLabel,
-                            color = Color(0xFFF3E8FF),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        // ✕ Icon button
-                        Box(
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF38146F))
-                                .clickable { triggerDismissAnimation() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Complete Notice",
-                                tint = Color(0xFFE879F9),
-                                modifier = Modifier.size(10.dp)
-                            )
-                        }
-                    }
                 }
             }
         }

@@ -35,9 +35,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Event
 import com.vni.app.data.model.CalendarEvent
+import com.vni.app.data.model.RepeatItem
 import com.vni.app.HistoryItem
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Button
@@ -75,6 +77,7 @@ fun HomeCalendarScreen(
     onOpenSettings: () -> Unit,
     onSaveDayNote: (year: Int, month: Int, day: Int, note: String) -> Unit,
     calendarEvents: List<CalendarEvent> = emptyList(),
+    repeatItems: List<RepeatItem> = emptyList(),
     onAddEvent: (dateKey: String, title: String, timeStr: String) -> Unit = { _, _, _ -> },
     onDeleteEvent: (Long) -> Unit = {},
     onOpenNotices: () -> Unit = {},
@@ -113,6 +116,24 @@ fun HomeCalendarScreen(
 
     var showAddEventDialog by remember { mutableStateOf(false) }
     var targetEventDateKey by remember { mutableStateOf("") }
+    var showRepeatBreakdownDialog by remember { mutableStateOf(false) }
+
+    // Daily Repeat tick items & counts for the selected date
+    val dayRepeatEntries = remember(repeatItems, selectedDateKey) {
+        val entries = mutableListOf<Pair<String, Boolean>>()
+        repeatItems.forEach { item ->
+            if (!item.isTwoLayer) {
+                entries.add(item.name to (selectedDateKey in item.completedDates))
+            } else {
+                item.subItems.forEach { sub ->
+                    entries.add("${item.name} › ${sub.title}" to (selectedDateKey in sub.completedDates))
+                }
+            }
+        }
+        entries
+    }
+    val repeatCompletedCount = dayRepeatEntries.count { it.second }
+    val repeatTotalCount = dayRepeatEntries.size
 
     val monthCal = remember(displayYear, displayMonth) {
         Calendar.getInstance().apply { set(displayYear, displayMonth, 1) }
@@ -173,6 +194,10 @@ fun HomeCalendarScreen(
         historyByDate[selectedDateKey].orEmpty().forEach { h ->
             val tag = if (h.type == "Done") "Do" else "Notice"
             list.add("${h.title} ($tag)")
+        }
+        // 3. Completed Repeat daily checks for this day
+        dayRepeatEntries.filter { it.second }.forEach { (title, _) ->
+            list.add("$title (Repeat)")
         }
         list
     }
@@ -355,9 +380,10 @@ fun HomeCalendarScreen(
                                         val prevDayNum = daysInPrevMonth - (leadingSlots - 1 - cellIdx)
                                         DayCellBox(
                                             text = prevDayNum.toString(),
-                                            bgColor = Color(0xFF13092A).copy(alpha = 0.5f),
+                                            progressPct = -1,
                                             textColor = Color(0xFF475569),
                                             isSelected = false,
+                                            isMutedBg = true,
                                             onClick = {}
                                         )
                                     }
@@ -374,21 +400,13 @@ fun HomeCalendarScreen(
                                         val cellPlanned = planTasksByDate[cellDateKey].orEmpty()
                                         val cellTarget = cellPlanned.sumOf { it.durationMinutes }
                                         val cellSpent = cellPlanned.sumOf { it.spentMinutes.coerceAtMost(it.durationMinutes) }
-                                        val cellPct = if (cellTarget > 0) ((cellSpent.toFloat() / cellTarget) * 100).toInt() else -1
-                                        val isTodayCell = (cellDateKey == todayDateKey)
-
-                                        val cellBg = when {
-                                            cellPct >= 80 -> Color(0xFFEA580C) // Completed high %
-                                            cellPct in 1..79 -> Color(0xFF4C1D95) // Partial progress
-                                            cellPct == 0 && cellDateKey < todayDateKey -> Color(0xFFE11D48) // Missed past tasks
-                                            cellPlanned.isNotEmpty() -> Color(0xFF241049) // Assigned upcoming/today
-                                            isTodayCell -> Color(0xFF2A1459) // Today highlight
-                                            else -> Color(0xFF160A33) // Clean neutral day
-                                        }
+                                        val rawTaskPct = if (cellTarget > 0) ((cellSpent.toFloat() / cellTarget) * 100).toInt().coerceIn(0, 100) else -1
+                                        val fallbackPct = progressMap["$displayYear-$displayMonth-$thisDay"]?.progressPct ?: -1
+                                        val cellPct = if (rawTaskPct >= 0) rawTaskPct else fallbackPct
 
                                         DayCellBox(
                                             text = thisDay.toString(),
-                                            bgColor = cellBg,
+                                            progressPct = cellPct,
                                             textColor = Color.White,
                                             isSelected = isSelected,
                                             hasBorderGlow = isSelected,
@@ -426,19 +444,19 @@ fun HomeCalendarScreen(
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Left Card: Tasks Done Ratio (01 / 02), Time Spent/Total, & Done %
+                // 1. Left Card: Tasks Done Ratio (01 / 02), Time Spent, Repeat completed/total & Done %
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(155.dp)
+                        .heightIn(min = 162.dp)
                         .clip(RoundedCornerShape(20.dp))
                         .background(Color(0xFF0F0724))
                         .border(1.3.dp, Color(0xFF6B21A8), RoundedCornerShape(20.dp))
                         .padding(14.dp)
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Top Row: Circular Ring + "01 / 02 TASKS DONE"
                         Row(
@@ -483,6 +501,36 @@ fun HomeCalendarScreen(
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     letterSpacing = 0.3.sp
+                                )
+                            }
+                        }
+
+                        // Clickable Repeat Daily Ticks Pill (completed / total) (Requirement 4)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF1A0D38))
+                                .border(1.dp, Color(0xFF7C3AED), RoundedCornerShape(10.dp))
+                                .clickable { showRepeatBreakdownDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Repeat",
+                                    color = Color(0xFFE879F9),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "$repeatCompletedCount / $repeatTotalCount",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Black
                                 )
                             }
                         }
@@ -780,16 +828,106 @@ fun HomeCalendarScreen(
                 }
             }
         }
+        // ── Repeat Breakdown Dialog (shows what Repeat ticks were done on selected day) ──
+        if (showRepeatBreakdownDialog) {
+            Dialog(onDismissRequest = { showRepeatBreakdownDialog = false }) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF0F0724))
+                        .border(1.5.dp, Color(0xFFA855F7), RoundedCornerShape(22.dp))
+                        .padding(20.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Repeat ($repeatCompletedCount / $repeatTotalCount)",
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                text = selectedDateKey,
+                                color = Color(0xFFC084FC),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (dayRepeatEntries.isEmpty()) {
+                            Text(
+                                text = "No repeat habits added yet.\nAdd items under Notes > repeat.",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 13.sp
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 280.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                dayRepeatEntries.forEach { (label, done) ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (done) Color(0xFF281354) else Color(0xFF14082D))
+                                            .border(
+                                                1.dp,
+                                                if (done) Color(0xFFA855F7) else Color(0xFF381B6D),
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (done) Color.White else Color(0xFF94A3B8),
+                                            fontSize = 13.sp,
+                                            fontWeight = if (done) FontWeight.Bold else FontWeight.Medium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (done) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Done",
+                                                tint = Color(0xFFE879F9),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { showRepeatBreakdownDialog = false }) {
+                                Text("Close", color = Color(0xFFC084FC), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun DayCellBox(
     text: String,
-    bgColor: Color,
+    progressPct: Int, // -1 if no tasks assigned; 0 -> grey; 1..100 -> bottom-up violet liquid fill
     textColor: Color,
     isSelected: Boolean,
     hasBorderGlow: Boolean = false,
+    isMutedBg: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {}
 ) {
@@ -797,11 +935,18 @@ private fun DayCellBox(
         modifier = Modifier
             .size(38.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
+            .background(
+                when {
+                    isMutedBg -> Color(0xFF13092A).copy(alpha = 0.5f)
+                    progressPct < 0 -> Color(0xFF150A2E)
+                    progressPct == 0 -> Color(0xFF4B5563)
+                    else -> Color(0xFF150A2E)
+                }
+            )
             .then(
                 if (hasBorderGlow) {
                     Modifier
-                        .border(2.dp, Color(0xFFA855F7), RoundedCornerShape(10.dp))
+                        .border(2.dp, Color(0xFFC084FC), RoundedCornerShape(10.dp))
                         .shadow(elevation = 10.dp, shape = RoundedCornerShape(10.dp), spotColor = Color(0xFFA855F7))
                 } else Modifier
             )
@@ -810,14 +955,24 @@ private fun DayCellBox(
                     onTap = { onClick() },
                     onLongPress = { onLongClick() }
                 )
-            },
-        contentAlignment = Alignment.Center
+            }
     ) {
+        if (!isMutedBg && progressPct > 0) {
+            val frac = (progressPct / 100f).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(frac)
+                    .align(Alignment.BottomCenter)
+                    .background(Color(0xFF7C3AED))
+            )
+        }
         Text(
             text = text,
             color = textColor,
             fontSize = 14.5.sp,
-            fontWeight = if (isSelected) FontWeight.Black else FontWeight.Bold
+            fontWeight = if (isSelected) FontWeight.Black else FontWeight.Bold,
+            modifier = Modifier.align(Alignment.Center)
         )
     }
 }

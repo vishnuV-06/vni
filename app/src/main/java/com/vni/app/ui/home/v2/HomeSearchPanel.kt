@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -93,6 +94,7 @@ fun HomeSearchPanel(
     onOpenHistory: () -> Unit,
     onOpenDaily: () -> Unit = {},
     onOpenChat: () -> Unit = {},
+    onOpenRepeat: () -> Unit = {},
     onNavigateToTask: (Long) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -409,7 +411,12 @@ fun HomeSearchPanel(
                                         modifier = Modifier.weight(1f),
                                         onClick = onOpenChat
                                     )
-                                    Spacer(Modifier.weight(1f))
+                                    SearchNavCard(
+                                        title = "REPEAT",
+                                        icon = Icons.Default.Repeat,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = onOpenRepeat
+                                    )
                                     Spacer(Modifier.weight(1f))
                                 }
                                 // Spacer to maintain consistent card row height

@@ -1,0 +1,104 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "joint_app": {
+      "user_directory": {
+        ".read": "auth != null",
+        "$userId": {
+          ".write": "auth != null && (!data.exists() || data.child('authUid').val() == auth.uid || !data.child('authUid').exists()) && newData.exists() && newData.hasChildren(['userId', 'username', 'authUid']) && newData.child('authUid').val() == auth.uid"
+        }
+      },
+
+      "users": {
+        "$userId": {
+          ".read": "auth != null && (!data.exists() || data.child('authUid').val() == auth.uid || !data.child('authUid').exists())",
+          ".write": "auth != null && (!data.exists() || data.child('authUid').val() == auth.uid || !data.child('authUid').exists()) && newData.exists() && newData.child('authUid').val() == auth.uid"
+        }
+      },
+
+      "user_joint_index": {
+        "$userId": {
+          ".read": "auth != null && root.child('joint_app/user_directory').child($userId).child('authUid').val() == auth.uid",
+          "$jointId": {
+            ".write": "auth != null && (root.child('joint_app/user_directory').child($userId).child('authUid').val() == auth.uid || root.child('joint_app/joint_accounts').child($jointId).child('user1AuthUid').val() == auth.uid || root.child('joint_app/joint_accounts').child($jointId).child('user2AuthUid').val() == auth.uid)"
+          }
+        }
+      },
+
+      "requests": {
+        "$toUserId": {
+          ".read": "auth != null && root.child('joint_app/user_directory').child($toUserId).child('authUid').val() == auth.uid",
+          "$requestId": {
+            ".write": "auth != null && ((newData.exists() && root.child('joint_app/user_directory').child(newData.child('fromUserId').val()).child('authUid').val() == auth.uid) || (data.exists() && root.child('joint_app/user_directory').child($toUserId).child('authUid').val() == auth.uid))"
+          }
+        }
+      },
+
+      "sent_requests": {
+        "$fromUserId": {
+          ".read": "auth != null && root.child('joint_app/user_directory').child($fromUserId).child('authUid').val() == auth.uid",
+          "$toUserId": {
+            ".write": "auth != null && (root.child('joint_app/user_directory').child($fromUserId).child('authUid').val() == auth.uid || root.child('joint_app/user_directory').child($toUserId).child('authUid').val() == auth.uid)"
+          }
+        }
+      },
+
+      "joint_accounts": {
+        "$jointId": {
+          ".read": "auth != null && (data.child('user1AuthUid').val() == auth.uid || data.child('user2AuthUid').val() == auth.uid || ((!data.child('user1AuthUid').exists() || !data.child('user2AuthUid').exists()) && (root.child('joint_app/user_directory').child(data.child('user1Id').val()).child('authUid').val() == auth.uid || root.child('joint_app/user_directory').child(data.child('user2Id').val()).child('authUid').val() == auth.uid)))",
+          ".write": "auth != null && newData.exists() && newData.hasChildren(['jointId', 'user1Id', 'user2Id']) && ((!data.exists() && (newData.child('user1AuthUid').val() == auth.uid || newData.child('user2AuthUid').val() == auth.uid)) || data.child('user1AuthUid').val() == auth.uid || data.child('user2AuthUid').val() == auth.uid || ((!data.child('user1AuthUid').exists() || !data.child('user2AuthUid').exists()) && (root.child('joint_app/user_directory').child(data.child('user1Id').val()).child('authUid').val() == auth.uid || root.child('joint_app/user_directory').child(data.child('user2Id').val()).child('authUid').val() == auth.uid)))"
+        }
+      },
+
+      "user_account_backups": {
+        "$userId": {
+          ".read": "auth != null && root.child('joint_app/user_directory').child($userId).child('authUid').val() == auth.uid",
+          "$backupId": {
+            ".write": "auth != null && root.child('joint_app/user_directory').child($userId).child('authUid').val() == auth.uid && newData.exists() && newData.hasChildren(['backupId', 'jointId', 'payload'])"
+          }
+        }
+      },
+
+      "cloud_backups": {
+        "$emailKey": {
+          "$jointId": {
+            ".read": "auth != null && (root.child('joint_app/joint_accounts').child($jointId).child('user1AuthUid').val() == auth.uid || root.child('joint_app/joint_accounts').child($jointId).child('user2AuthUid').val() == auth.uid)",
+            "$backupId": {
+              ".write": "auth != null && (root.child('joint_app/joint_accounts').child($jointId).child('user1AuthUid').val() == auth.uid || root.child('joint_app/joint_accounts').child($jointId).child('user2AuthUid').val() == auth.uid) && newData.exists() && newData.hasChildren(['backupId', 'jointId', 'payload'])"
+            }
+          }
+        }
+      }
+    },
+
+    "accounts": {
+      "$accountKey": {
+        ".read": "auth != null && (!data.exists() || data.child('authUid').val() == auth.uid || !data.child('authUid').exists())",
+        ".write": "auth != null && (!data.exists() || data.child('authUid').val() == auth.uid || !data.child('authUid').exists()) && newData.exists()"
+      }
+    },
+
+    "account_usernames": {
+      "$username": {
+        ".read": "auth != null",
+        ".write": "auth != null && (!data.exists() || data.child('authUid').val() == auth.uid) && newData.exists() && newData.child('authUid').val() == auth.uid"
+      }
+    },
+
+    "backups": {
+      "$backupKey": {
+        ".read": "auth != null && (!data.exists() || data.child('authUid').val() == auth.uid || !data.child('authUid').exists())",
+        ".write": "auth != null && (!data.exists() || data.child('authUid').val() == auth.uid || !data.child('authUid').exists()) && newData.exists() && newData.hasChildren(['timestamp', 'data'])"
+      }
+    },
+
+    "app_updates": {
+      ".read": "auth != null",
+      "$versionKey": {
+        ".write": "auth != null && root.child('joint_app/user_directory/vishnu_v/authUid').val() == auth.uid && newData.exists() && newData.hasChildren(['versionKey', 'versionCode'])"
+      }
+    }
+  }
+}

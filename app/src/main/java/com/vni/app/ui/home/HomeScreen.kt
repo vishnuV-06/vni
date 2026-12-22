@@ -57,7 +57,9 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     viewModel: SimpleHomeViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenJointMode: (() -> Unit)? = null,
+    onSwitchAuthAccount: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
@@ -105,8 +107,9 @@ fun HomeScreen(
     // Pet assistant is opened manually by user from the sidebar dock (no auto-popup on app open)
 
     val coroutineScope = rememberCoroutineScope()
-    // Page 0 = Notes, Page 1 = Home (Tasks/Notices & Progress)
-    val homePagerState = rememberPagerState(initialPage = 1, pageCount = { 2 })
+    // Page 0 = Notes | Page 1 = Home (Tasks / Remain & Progress) | Page 2 = Notices (scroll R->L from Home)
+    val homePagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
+    var forcedNotesTabTrigger by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
     // Real today's tasks synced directly from Plan
     val activeTasks = remember(uiState.tasks) {
@@ -168,10 +171,14 @@ fun HomeScreen(
             .background(Color(0xFF070314))
     ) {
 
-        // Hardware Back from Notes (Page 0) returns smoothly to Home (Page 1)
-        BackHandler(enabled = !isFullScreenOverlayOpen && homePagerState.currentPage == 0) {
-            coroutineScope.launch {
-                homePagerState.animateScrollToPage(1)
+        // Hardware Back from Notes (Page 0) or Notices (Page 2) returns smoothly to Home (Page 1)
+        BackHandler(enabled = !isFullScreenOverlayOpen && homePagerState.currentPage != 1) {
+            if (homePagerState.currentPage == 0) {
+                if (notesBackAction?.invoke() != true) {
+                    coroutineScope.launch { homePagerState.animateScrollToPage(1) }
+                }
+            } else {
+                coroutineScope.launch { homePagerState.animateScrollToPage(1) }
             }
         }
 
@@ -186,10 +193,11 @@ fun HomeScreen(
                 motiveHeadings = uiState.motiveHeadings,
                 notificationsEnabled = notificationsEnabled,
                 onToggleNotifications = onToggleNotifications,
-                onOpenSettings = { showSecuritySettings = true }
+                onOpenSettings = { showSecuritySettings = true },
+                onOpenJointMode = onOpenJointMode
             )
 
-            // Smooth horizontal scroll between Notes (Page 0) and Home (Page 1)
+            // Smooth horizontal scroll: Page 0 = Notes | Page 1 = Home (Tasks/Remain) | Page 2 = Notices
             HorizontalPager(
                 state = homePagerState,
                 modifier = Modifier
@@ -197,7 +205,7 @@ fun HomeScreen(
                     .weight(1f)
             ) { page ->
                 if (page == 0) {
-                    // ── PAGE 0: Notes UI attached smoothly to the left of Home ──
+                    // ── PAGE 0: Notes / Repeat / Check / Learn embedded cleanly on Left of Home ──
                     NotesV2Screen(
                         noteCategories = uiState.noteCategories,
                         onAddCategory = viewModel::addNoteCategory,
@@ -211,10 +219,61 @@ fun HomeScreen(
                             coroutineScope.launch { homePagerState.animateScrollToPage(1) }
                         },
                         onRegisterBackAction = { notesBackAction = it },
-                        isEmbeddedInPager = true
+                        isEmbeddedInPager = true,
+                        forcedTabTrigger = forcedNotesTabTrigger,
+                        onAddCategoryTree = viewModel::addNoteCategoryTree,
+                        repeatItems = uiState.repeatItems,
+                        onAddRepeatItem = viewModel::addRepeatItem,
+                        onUpdateRepeatItemName = viewModel::updateRepeatItemName,
+                        onDeleteRepeatItem = viewModel::deleteRepeatItem,
+                        onToggleRepeatToday = { id -> viewModel.toggleRepeatItemToday(id) },
+                        onAddRepeatSubItem = viewModel::addRepeatSubItem,
+                        onUpdateRepeatSubTitle = viewModel::updateRepeatSubItemTitle,
+                        onDeleteRepeatSub = viewModel::deleteRepeatSubItem,
+                        onToggleRepeatSubToday = { pid, sid -> viewModel.toggleRepeatSubItemToday(pid, sid) },
+                        learnSections = uiState.learnSections,
+                        learnItems = uiState.learnItems,
+                        onAddLearnSection = viewModel::addLearnSection,
+                        onDeleteLearnSection = viewModel::deleteLearnSection,
+                        onAddLearnItem = viewModel::addLearnItem,
+                        onUpdateLearnItemTitle = viewModel::updateLearnItemTitle,
+                        onDeleteLearnItem = viewModel::deleteLearnItem,
+                        onToggleLearnCompleted = viewModel::toggleLearnItemCompleted
                     )
+                } else if (page == 2) {
+                    // ── PAGE 2 (Scroll R->L from Home): Compact Notices Grid Page ──
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        HomeDateAndCountersBar(
+                            tasksCount = activeTasks.size,
+                            noticesCount = noticesCount,
+                            remindersCount = remindersCount,
+                            eventsCount = uiState.calendarEvents.size,
+                            activeSectionType = "NOTICES",
+                            onClickDateBlock = { showCalendarPanel = !showCalendarPanel },
+                            onClickNoticeBlock = {
+                                coroutineScope.launch { homePagerState.animateScrollToPage(1) }
+                            },
+                            onDragNoticeLeft = {
+                                currentActiveSection = "EVENTS"
+                                coroutineScope.launch { homePagerState.animateScrollToPage(1) }
+                            },
+                            onDragNoticeRight = {
+                                showAddNotice = true
+                            }
+                        )
+                        HomeNoticeSection(
+                            notices = uiState.notices,
+                            onAddReminder = { showAddRemind = true },
+                            onAddNotice = { showAddNotice = true },
+                            onCompleteReminder = { id -> viewModel.removeNotice(id) },
+                            onCompleteNotice = { id -> viewModel.removeNotice(id) },
+                            onSidebarOpen = { sidebarOpen = true },
+                            displayMode = "NOTICES_ONLY",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 } else {
-                    // ── PAGE 1: Home (Date/Counters + Tasks/Notices + Real Progress Drawer) ──
+                    // ── PAGE 1: Home (Date/Counters + Tasks/Remain + Real Progress Drawer) ──
                     Column(
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -245,28 +304,39 @@ fun HomeScreen(
                                 activeSectionType = currentActiveSection,
                                 onClickDateBlock = { showCalendarPanel = !showCalendarPanel },
                                 onClickNoticeBlock = {
-                                    currentActiveSection = if (currentActiveSection == "NOTICES") "TASKS" else "NOTICES"
+                                    currentActiveSection = if (currentActiveSection == "REMINDERS") "TASKS" else "REMINDERS"
                                 },
                                 onDragNoticeLeft = {
                                     currentActiveSection = "EVENTS"
                                 },
                                 onDragNoticeRight = {
-                                    if (currentActiveSection != "NOTICES") {
-                                        currentActiveSection = "NOTICES"
+                                    if (currentActiveSection == "REMINDERS") {
+                                        showAddRemind = true
                                     } else {
-                                        showAddNotice = true
+                                        currentActiveSection = "REMINDERS"
                                     }
                                 }
                             )
                         }
 
-                        // Section C: Tasks List or Notices/Reminders or All Events (Requirement 7)
+                        // Section C: Tasks List or Remain (Reminders) or All Events
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
                         ) {
                             when (currentActiveSection) {
+                                "REMINDERS" -> {
+                                    HomeNoticeSection(
+                                        notices = uiState.notices,
+                                        onAddReminder = { showAddRemind = true },
+                                        onAddNotice = { showAddNotice = true },
+                                        onCompleteReminder = { id -> viewModel.removeNotice(id) },
+                                        onCompleteNotice = { id -> viewModel.removeNotice(id) },
+                                        onSidebarOpen = { sidebarOpen = true },
+                                        displayMode = "REMINDERS_ONLY"
+                                    )
+                                }
                                 "NOTICES" -> {
                                     HomeNoticeSection(
                                         notices = uiState.notices,
@@ -274,7 +344,8 @@ fun HomeScreen(
                                         onAddNotice = { showAddNotice = true },
                                         onCompleteReminder = { id -> viewModel.removeNotice(id) },
                                         onCompleteNotice = { id -> viewModel.removeNotice(id) },
-                                        onSidebarOpen = { sidebarOpen = true }
+                                        onSidebarOpen = { sidebarOpen = true },
+                                        displayMode = "NOTICES_ONLY"
                                     )
                                 }
                                 "EVENTS" -> {
@@ -325,7 +396,7 @@ fun HomeScreen(
         // ── Unified Persistent Sidebar Dock (Requirement 1) ──
         val isAnyPageOpen = showChatScreen || showFocusScreen || showDailyScreen || showPlanScreen || showMoneyScreen || showHistoryPanel ||
                 showMotiveScreen || showDoSection || showCalendarPanel || showSearchPanel ||
-                showSecuritySettings || (homePagerState.currentPage == 0)
+                showSecuritySettings || (homePagerState.currentPage != 1)
 
         val handleGoBack = {
             when {
@@ -343,6 +414,9 @@ fun HomeScreen(
                     if (notesBackAction?.invoke() != true) {
                         coroutineScope.launch { homePagerState.animateScrollToPage(1) }
                     }
+                }
+                homePagerState.currentPage == 2 -> {
+                    coroutineScope.launch { homePagerState.animateScrollToPage(1) }
                 }
                 showFocusScreen -> showFocusScreen = false
                 showDailyScreen -> {
@@ -475,12 +549,12 @@ fun HomeScreen(
                     viewModel.setCalendarDayNote(year, month, day, note)
                 },
                 calendarEvents = uiState.calendarEvents,
+                repeatItems = uiState.repeatItems,
                 onAddEvent = viewModel::addCalendarEvent,
                 onDeleteEvent = viewModel::deleteCalendarEvent,
                 onOpenNotices = {
                     showCalendarPanel = false
-                    currentActiveSection = "NOTICES"
-                    coroutineScope.launch { homePagerState.animateScrollToPage(1) }
+                    coroutineScope.launch { homePagerState.animateScrollToPage(2) }
                 },
                 onDismiss = { showCalendarPanel = false }
             )
@@ -533,6 +607,12 @@ fun HomeScreen(
                     returnToSearchOnBack = true
                     showSearchPanel = false
                     showChatScreen = true
+                },
+                onOpenRepeat = {
+                    val seq = (forcedNotesTabTrigger?.first ?: 0) + 1
+                    forcedNotesTabTrigger = seq to "DISCIPLINE"
+                    showSearchPanel = false
+                    coroutineScope.launch { homePagerState.animateScrollToPage(0) }
                 },
                 onNavigateToTask = { taskId ->
                     showSearchPanel = false
@@ -784,7 +864,8 @@ fun HomeScreen(
                 noticesCount = noticesCount,
                 remindersCount = remindersCount,
                 viewModel = viewModel,
-                onDismiss = { showSecuritySettings = false }
+                onDismiss = { showSecuritySettings = false },
+                onSwitchAuthAccount = onSwitchAuthAccount
             )
         }
 
