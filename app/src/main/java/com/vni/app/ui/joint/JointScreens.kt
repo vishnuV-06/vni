@@ -313,7 +313,8 @@ fun JointModeRootScreen(
                             ruleId = o.optString("ruleId"),
                             title = o.optString("title"),
                             createdByUserId = o.optString("createdByUserId"),
-                            createdAt = o.optLong("createdAt", 0L)
+                            createdAt = o.optLong("createdAt", 0L),
+                            notes = o.optString("notes", "")
                         )
                     }
                     if (crs.isNotEmpty() && remoteCheckRules.isEmpty()) remoteCheckRules = crs
@@ -733,6 +734,16 @@ fun JointModeRootScreen(
                         userId = session.userId,
                         jointId = activeJointAccount.jointId,
                         rule = existing.copy(title = newTitle)
+                    )
+                },
+                onUpdateCheckRuleNotes = { ruleId, newNotes ->
+                    val existing = effectiveCheckRules.firstOrNull { it.ruleId == ruleId }
+                        ?: JointCheckRule(ruleId = ruleId, createdByUserId = session.userId)
+                    JointSyncManager.stageCheckRuleUpsert(
+                        context = context,
+                        userId = session.userId,
+                        jointId = activeJointAccount.jointId,
+                        rule = existing.copy(notes = newNotes)
                     )
                 },
                 onDeleteCheckRule = { ruleId ->
@@ -1972,6 +1983,7 @@ private fun JointWorkspaceScreen(
     onMarkDisciplineRuleRead: (JointDisciplineRule) -> Unit,
     onAddCheckRule: (String) -> Unit,
     onUpdateCheckRule: (ruleId: String, newTitle: String) -> Unit,
+    onUpdateCheckRuleNotes: (ruleId: String, newNotes: String) -> Unit = { _, _ -> },
     onDeleteCheckRule: (String) -> Unit,
     onStageTaskProgress: (JointTask, Int, Int) -> Unit,
     onStageTaskDelete: (JointTask) -> Unit,
@@ -2176,6 +2188,7 @@ private fun JointWorkspaceScreen(
                             jointCheckRules = checkRules,
                             onAddCheckRule = onAddCheckRule,
                             onUpdateCheckRule = onUpdateCheckRule,
+                            onUpdateCheckRuleNotes = onUpdateCheckRuleNotes,
                             onDeleteCheckRule = onDeleteCheckRule
                         )
                     }

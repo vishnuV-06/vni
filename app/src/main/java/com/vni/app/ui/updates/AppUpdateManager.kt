@@ -40,17 +40,17 @@ object AppUpdateManager {
             sizeText = "5.3 MB",
             downloadUrl = LATEST_APK_URL,
             hasUpload = true,
-            isCurrent = true
+            isCurrent = false
         ),
         AppVersionItem(
             versionKey = "v2",
             versionName = "Vni V2",
-            versionCode = 2,
-            lastUpdatedDate = "17/11/26",
-            sizeText = "4.4 MB",
+            versionCode = 5,
+            lastUpdatedDate = "28/12/26",
+            sizeText = "5.3 MB",
             downloadUrl = LATEST_APK_URL,
             hasUpload = true,
-            isCurrent = false
+            isCurrent = true
         ),
         AppVersionItem(
             versionKey = "v3",

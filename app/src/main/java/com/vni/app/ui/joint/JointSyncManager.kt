@@ -915,6 +915,7 @@ object JointSyncManager {
                 put("title", cr.title)
                 put("createdByUserId", cr.createdByUserId)
                 put("createdAt", cr.createdAt)
+                put("notes", cr.notes)
             })
         }
         root.put("upsertedCheckRules", crArr)
@@ -1106,7 +1107,8 @@ object JointSyncManager {
                         ruleId = o.optString("ruleId"),
                         title = o.optString("title"),
                         createdByUserId = o.optString("createdByUserId"),
-                        createdAt = o.optLong("createdAt", 0L)
+                        createdAt = o.optLong("createdAt", 0L),
+                        notes = o.optString("notes", "")
                     )
                     if (cr.ruleId.isNotBlank()) mut.upsertedCheckRules[cr.ruleId] = cr
                 }
@@ -1177,17 +1179,55 @@ class JointAutoSyncReceiver : BroadcastReceiver() {
             return
         }
         val session = JointRepository.getSavedSession(context)
+        val isOwnerOrMain = !session.isLoggedIn || session.isOwner || session.userId == JointCrypto.OWNER_USER_ID
+        val pendingResult = goAsync()
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun finishSafe() {
+            if (finished.compareAndSet(false, true)) {
+                try { pendingResult.finish() } catch (_: Exception) {}
+            }
+        }
+        val todayKey = JointCrypto.todayDateKey()
         if (session.isLoggedIn) {
-            val todayKey = JointCrypto.todayDateKey()
             JointSyncManager.flushAllQueuesForUser(context, session.userId) { flushed ->
+                JointSyncManager.markAutoSyncDoneToday(context, todayKey)
+                if (isOwnerOrMain) {
+                    com.vni.app.SimpleHomeViewModel.uploadMainAccountToFirebaseFromContext(context) { mainOk, _ ->
+                        val msg = buildString {
+                            append(if (flushed > 0) "Synced $flushed Joint update(s). " else "Joint progress synced. ")
+                            append(if (mainOk) "Main account uploaded to Firebase." else "Main account saved locally.")
+                        }
+                        NotificationHelper.sendNotification(
+                            context = context,
+                            title = "Daily 11:00 PM Progress Saved",
+                            message = msg,
+                            notificationId = 78231,
+                            channelId = NotificationHelper.CHANNEL_REMINDERS_ID
+                        )
+                        finishSafe()
+                    }
+                } else {
+                    NotificationHelper.sendNotification(
+                        context = context,
+                        title = "Daily 11:00 PM Progress Saved",
+                        message = if (flushed > 0) "Automatically synced $flushed pending update(s) with your partner." else "Today's Joint Consistency progress is backed up.",
+                        notificationId = 78231,
+                        channelId = NotificationHelper.CHANNEL_REMINDERS_ID
+                    )
+                    finishSafe()
+                }
+            }
+        } else {
+            com.vni.app.SimpleHomeViewModel.uploadMainAccountToFirebaseFromContext(context) { mainOk, _ ->
                 JointSyncManager.markAutoSyncDoneToday(context, todayKey)
                 NotificationHelper.sendNotification(
                     context = context,
-                    title = "Daily 11:00 PM Progress Saved",
-                    message = if (flushed > 0) "Automatically synced $flushed pending update(s) with your partner." else "Today's Joint Consistency progress is backed up.",
+                    title = "Daily 11:00 PM Backup",
+                    message = if (mainOk) "All app changes automatically uploaded to Firebase." else "No internet — backup queued for auto upload.",
                     notificationId = 78231,
                     channelId = NotificationHelper.CHANNEL_REMINDERS_ID
                 )
+                finishSafe()
             }
         }
         JointSyncManager.scheduleDaily2300Sync(context)

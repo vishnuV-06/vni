@@ -238,7 +238,14 @@ fun HomeScreen(
                         onAddLearnItem = viewModel::addLearnItem,
                         onUpdateLearnItemTitle = viewModel::updateLearnItemTitle,
                         onDeleteLearnItem = viewModel::deleteLearnItem,
-                        onToggleLearnCompleted = viewModel::toggleLearnItemCompleted
+                        onToggleLearnCompleted = viewModel::toggleLearnItemCompleted,
+                        linkSections = uiState.linkSections,
+                        linkItems = uiState.linkItems,
+                        onAddLinkSection = viewModel::addLinkSection,
+                        onDeleteLinkSection = viewModel::deleteLinkSection,
+                        onAddLinkItem = viewModel::addLinkItem,
+                        onUpdateLinkItem = viewModel::updateLinkItem,
+                        onDeleteLinkItem = viewModel::deleteLinkItem
                     )
                 } else if (page == 2) {
                     // ── PAGE 2 (Scroll R->L from Home): Compact Notices Grid Page ──
@@ -550,6 +557,7 @@ fun HomeScreen(
                 },
                 calendarEvents = uiState.calendarEvents,
                 repeatItems = uiState.repeatItems,
+                repeatDaySnapshots = uiState.repeatDaySnapshots,
                 onAddEvent = viewModel::addCalendarEvent,
                 onDeleteEvent = viewModel::deleteCalendarEvent,
                 onOpenNotices = {
@@ -751,6 +759,9 @@ fun HomeScreen(
                 onAddTask = viewModel::addPlanTaskV2,
                 onAssignTaskToDate = viewModel::assignTaskToDateV2,
                 onRemoveAssignedTask = viewModel::removeAssignedTaskV2,
+                onUpdateTask = viewModel::updatePlanTaskV2,
+                onDeleteTask = viewModel::deletePlanTaskV2,
+                onUpdateAssignedDuration = viewModel::updateAssignedTaskDurationV2,
                 onDismiss = { showPlanScreen = false },
                 modifier = Modifier.zIndex(65f)
             )
@@ -782,6 +793,9 @@ fun HomeScreen(
                 onDeleteCategory = viewModel::deleteDoCategory,
                 onAddPoint = viewModel::addDoTopic,
                 onDeletePoint = viewModel::deleteDoTopic,
+                doSections = uiState.doSections,
+                onAddSection = viewModel::addDoSection,
+                onDeleteSection = viewModel::deleteDoSection,
                 onDismiss = { showDoSection = false }
             )
         }

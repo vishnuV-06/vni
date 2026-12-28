@@ -90,7 +90,7 @@ fun AppUpdatesDialog(
     var showInstallPromptDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        AppUpdateManager.syncWithFirebase(forceRefresh = false) { loaded ->
+        AppUpdateManager.syncWithFirebase(forceRefresh = true) { loaded ->
             versionList = loaded
         }
     }

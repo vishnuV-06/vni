@@ -1435,7 +1435,8 @@ object JointRepository {
                     if (title.isBlank()) continue
                     val createdBy = rChild.child("createdByUserId").getValue(String::class.java) ?: ""
                     val createdAt = rChild.child("createdAt").getValue(Long::class.java) ?: 0L
-                    rules.add(JointCheckRule(rId, title, createdBy, createdAt))
+                    val notes = rChild.child("notes").getValue(String::class.java) ?: ""
+                    rules.add(JointCheckRule(rId, title, createdBy, createdAt, notes))
                 }
                 rules.sortBy { it.createdAt }
                 onUpdate(rules)
@@ -1458,7 +1459,8 @@ object JointRepository {
                 "ruleId" to id,
                 "title" to rule.title.trim(),
                 "createdByUserId" to rule.createdByUserId,
-                "createdAt" to if (rule.createdAt > 0L) rule.createdAt else System.currentTimeMillis()
+                "createdAt" to if (rule.createdAt > 0L) rule.createdAt else System.currentTimeMillis(),
+                "notes" to rule.notes
             )
         )
     }
@@ -2363,6 +2365,7 @@ object JointRepository {
                     put(JSONObject().apply {
                         put("ruleId", cr.ruleId); put("title", cr.title)
                         put("createdByUserId", cr.createdByUserId); put("createdAt", cr.createdAt)
+                        put("notes", cr.notes)
                     })
                 }
             })

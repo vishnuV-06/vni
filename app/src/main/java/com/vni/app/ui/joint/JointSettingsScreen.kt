@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,8 +32,12 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import com.vni.app.ui.security.HiddenPatternSetupDialog
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -84,7 +89,9 @@ fun JointSettingsUnifiedScreen(
     var sharedGoogleEmail by remember(activeJointAccount?.sharedGoogleEmail) {
         mutableStateOf(activeJointAccount?.sharedGoogleEmail ?: "")
     }
+    val scope = rememberCoroutineScope()
     var showPatternDialog by remember { mutableStateOf(false) }
+    var showHiddenPatternSetup by remember { mutableStateOf(false) }
     var isPatternSet by remember(session.userId) {
         mutableStateOf(JointPrivacyManager.isPatternSet(context, session.userId))
     }
@@ -215,7 +222,7 @@ fun JointSettingsUnifiedScreen(
                         )
                     }
 
-                    // 9-Dot Pattern setup button
+                    // 9-Dot Pattern setup button (tap for privacy pattern, silent 3s hold for hidden pattern)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -223,7 +230,19 @@ fun JointSettingsUnifiedScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF211047))
                             .border(1.dp, Color(0xFFA855F7), RoundedCornerShape(12.dp))
-                            .clickable { showPatternDialog = true },
+                            .pointerInput(session.userId) {
+                                detectTapGestures(
+                                    onTap = { showPatternDialog = true },
+                                    onPress = {
+                                        val holdJob = scope.launch {
+                                            delay(3000L)
+                                            showHiddenPatternSetup = true
+                                        }
+                                        tryAwaitRelease()
+                                        holdJob.cancel()
+                                    }
+                                )
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -528,6 +547,14 @@ fun JointSettingsUnifiedScreen(
                 }
             }
         }
+    }
+
+    // ── Silent 3-Second Hold Hidden Pattern Setup (Per-Account Scoped) ──
+    if (showHiddenPatternSetup) {
+        HiddenPatternSetupDialog(
+            accountKey = session.userId,
+            onDismiss = { showHiddenPatternSetup = false }
+        )
     }
 }
 

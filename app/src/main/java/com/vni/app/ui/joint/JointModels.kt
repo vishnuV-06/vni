@@ -155,7 +155,8 @@ data class JointCheckRule(
     val ruleId: String = "",
     val title: String = "",
     val createdByUserId: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val notes: String = ""
 )
 
 data class JointSleepLog(

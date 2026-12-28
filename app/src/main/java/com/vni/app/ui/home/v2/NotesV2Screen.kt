@@ -15,6 +15,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.vni.app.data.model.LearnItem
+import com.vni.app.data.model.LinkItem
 import com.vni.app.data.model.NoteCategory
 import com.vni.app.data.model.NoteTopic
 import com.vni.app.data.model.RepeatItem
@@ -125,6 +127,7 @@ fun NotesV2Screen(
     jointCheckRules: List<com.vni.app.ui.joint.JointCheckRule> = emptyList(),
     onAddCheckRule: ((String) -> Unit)? = null,
     onUpdateCheckRule: ((ruleId: String, newTitle: String) -> Unit)? = null,
+    onUpdateCheckRuleNotes: ((ruleId: String, newNotes: String) -> Unit)? = null,
     onDeleteCheckRule: ((ruleId: String) -> Unit)? = null,
     forcedTabTrigger: Pair<Int, String>? = null,
     onAddCategoryTree: ((section: String, name: String, parentId: Long?, isFolder: Boolean) -> Unit)? = null,
@@ -145,20 +148,30 @@ fun NotesV2Screen(
     onUpdateLearnItemTitle: ((id: Long, newTitle: String) -> Unit)? = null,
     onDeleteLearnItem: ((id: Long) -> Unit)? = null,
     onToggleLearnCompleted: ((id: Long) -> Unit)? = null,
+    linkSections: List<String> = listOf("PRIMARY", "SECONDARY", "NORMAL"),
+    linkItems: List<LinkItem> = emptyList(),
+    onAddLinkSection: ((String) -> Unit)? = null,
+    onDeleteLinkSection: ((String) -> Unit)? = null,
+    onAddLinkItem: ((section: String, title: String, url: String) -> Unit)? = null,
+    onUpdateLinkItem: ((id: Long, newTitle: String, newUrl: String) -> Unit)? = null,
+    onDeleteLinkItem: ((id: Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val isMainAccount = (scopedJointUserId == null)
-    // Current Active Tab: "DISCIPLINE" (Repeat in main), "GENERAL" (NOTES in main), "CHECK", "LEARN"
+    val hiddenAccountKey = scopedJointUserId ?: "owner_self"
+    // Current Active Tab: "DISCIPLINE" (Repeat in main), "GENERAL" (NOTES in main), "CHECK", "LEARN", "LINKS"
     var activeSectionTab by remember { mutableStateOf("GENERAL") }
     var localCheckRules by remember { mutableStateOf(LocalCheckRulesStore.loadRules(context)) }
     val effectiveCheckRules = if (onAddCheckRule != null) jointCheckRules else localCheckRules
 
     // Navigation Stack:
-    // - folderPathIds: nested 2-layer tree folders inside NOTES
-    // - selectedCategoryId: leaf 1-layer note open in NoteEditorView
+    // - folderPathIds: nested 2-layer tree folders inside NOTES / SECRET NOTES
+    // - selectedCategoryId: leaf 1-layer note open in NoteEditorView (or legacy multi-topic container)
+    // - selectedLegacyTopicId: selected topic inside a preserved legacy multi-topic hidden category
     var folderPathIds by remember { mutableStateOf<List<Long>>(emptyList()) }
     var selectedCategoryId by remember { mutableStateOf<Long?>(null) }
+    var selectedLegacyTopicId by remember { mutableStateOf<Long?>(null) }
 
     // Repeat 2-layer navigation
     var selectedRepeatParentId by remember { mutableStateOf<Long?>(null) }
@@ -173,12 +186,23 @@ fun NotesV2Screen(
         }
     }
 
+    // Links active sub-section
+    var selectedLinkSection by remember(linkSections) {
+        mutableStateOf(linkSections.firstOrNull() ?: "PRIMARY")
+    }
+    LaunchedEffect(linkSections) {
+        if (linkSections.none { it.equals(selectedLinkSection, ignoreCase = true) }) {
+            selectedLinkSection = linkSections.firstOrNull() ?: "PRIMARY"
+        }
+    }
+
     LaunchedEffect(forcedTabTrigger) {
         val trig = forcedTabTrigger
         if (trig != null && trig.first > 0) {
             activeSectionTab = trig.second
             folderPathIds = emptyList()
             selectedCategoryId = null
+            selectedLegacyTopicId = null
             selectedRepeatParentId = null
         }
     }
@@ -187,14 +211,14 @@ fun NotesV2Screen(
     var isPrivateUnlocked by remember { mutableStateOf(false) }
     var showPrivateUnlockDialog by remember { mutableStateOf(false) }
 
-    // Ultra-Private hidden section state (triggered by 2-second hold on NOTES tab)
+    // Ultra-Private hidden section state (triggered by 2-second silent hold on NOTES/GENERAL tab)
     var isUltraPrivateMode by remember { mutableStateOf(false) }
     var hiddenCategories by remember { mutableStateOf<List<NoteCategory>>(emptyList()) }
     var showHiddenUnlockDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isUltraPrivateMode) {
+    LaunchedEffect(isUltraPrivateMode, hiddenAccountKey) {
         if (isUltraPrivateMode) {
-            hiddenCategories = HiddenNotesManager.loadCategories(context)
+            hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
         }
     }
 
@@ -243,6 +267,11 @@ fun NotesV2Screen(
                 isSearchActive = false
                 true
             }
+            selectedLegacyTopicId != null -> {
+                selectedLegacyTopicId = null
+                isFullScreenEditor = false
+                true
+            }
             selectedCategoryId != null -> {
                 selectedCategoryId = null
                 isFullScreenEditor = false
@@ -270,7 +299,7 @@ fun NotesV2Screen(
     }
 
     val canPopInternal = isAddModeActive || (isSearchActive && searchQuery.isNotEmpty()) ||
-        selectedCategoryId != null || folderPathIds.isNotEmpty() || selectedRepeatParentId != null || isUltraPrivateMode
+        selectedLegacyTopicId != null || selectedCategoryId != null || folderPathIds.isNotEmpty() || selectedRepeatParentId != null || isUltraPrivateMode
     BackHandler(enabled = !isEmbeddedInPager || canPopInternal) {
         if (!handleNotesBack()) {
             onDismiss()
@@ -288,15 +317,17 @@ fun NotesV2Screen(
     val currentCategory = remember(effectiveCategories, selectedCategoryId) {
         effectiveCategories.firstOrNull { it.id == selectedCategoryId }
     }
-    val currentTopic = remember(currentCategory) {
-        currentCategory?.topics?.firstOrNull()
+    val currentTopic = remember(currentCategory, selectedLegacyTopicId) {
+        val tid = selectedLegacyTopicId
+        if (tid != null) currentCategory?.topics?.firstOrNull { it.id == tid } ?: currentCategory?.topics?.firstOrNull()
+        else currentCategory?.topics?.firstOrNull()
     }
     LaunchedEffect(currentCategory?.id, currentTopic?.id, isUltraPrivateMode) {
         val cat = currentCategory
         if (cat != null && !cat.isFolder && cat.topics.isEmpty()) {
             if (isUltraPrivateMode) {
-                HiddenNotesManager.addTopic(context, cat.id, cat.name)
-                hiddenCategories = HiddenNotesManager.loadCategories(context)
+                HiddenNotesManager.addTopic(context, cat.id, cat.name, hiddenAccountKey)
+                hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
             } else {
                 onAddTopic(cat.id, cat.name)
             }
@@ -398,18 +429,19 @@ fun NotesV2Screen(
                 }
             }
 
-            // ── 2. Breadcrumb / Tabs Row: [ repeat ] [ NOTES ] [ CHECK ] [ LEARN ] (Main) ──
+            // ── 2. Breadcrumb / Tabs Row: [ repeat ] [ NOTES ] [ CHECK ] [ LEARN ] [ LINKS ] (Main) ──
             NotesBreadcrumbTabRow(
                 activeTab = activeSectionTab,
                 isMainAccount = isMainAccount,
                 isUltraPrivateMode = isUltraPrivateMode,
                 folderBreadcrumbs = folderBreadcrumbs,
                 categoryName = currentCategory?.name,
-                topicName = null,
+                topicName = if (isUltraPrivateMode && selectedLegacyTopicId != null) currentTopic?.title else null,
                 onSelectTab = { tab ->
                     activeSectionTab = tab
                     folderPathIds = emptyList()
                     selectedCategoryId = null
+                    selectedLegacyTopicId = null
                     selectedRepeatParentId = null
                     isAddModeActive = false
                 },
@@ -420,18 +452,21 @@ fun NotesV2Screen(
                     activeSectionTab = "DISCIPLINE"
                     folderPathIds = emptyList()
                     selectedCategoryId = null
+                    selectedLegacyTopicId = null
                     selectedRepeatParentId = null
                     isAddModeActive = false
                 },
                 onNavigateToCategoryList = {
                     folderPathIds = emptyList()
                     selectedCategoryId = null
+                    selectedLegacyTopicId = null
                     isAddModeActive = false
                 },
                 onNavigateToFolder = { targetFolderId ->
                     val idx = folderPathIds.indexOf(targetFolderId)
                     folderPathIds = if (idx >= 0) folderPathIds.take(idx + 1) else emptyList()
                     selectedCategoryId = null
+                    selectedLegacyTopicId = null
                     isAddModeActive = false
                 }
             )
@@ -482,6 +517,7 @@ fun NotesV2Screen(
                                     }
                                     folderPathIds = chain
                                     selectedCategoryId = null
+                                    selectedLegacyTopicId = null
                                 } else {
                                     val chain = mutableListOf<Long>()
                                     var pid = clicked?.parentId
@@ -491,9 +527,29 @@ fun NotesV2Screen(
                                     }
                                     folderPathIds = chain
                                     selectedCategoryId = res.categoryId
+                                    selectedLegacyTopicId = res.topicId
                                 }
                                 searchQuery = ""
                                 isSearchActive = false
+                            }
+                        )
+                    }
+
+                    // ── Preserved Legacy Multi-Topic Container in Hidden Notes ──
+                    currentCategory != null && isUltraPrivateMode && !currentCategory.isFolder && currentCategory.topics.size > 1 && selectedLegacyTopicId == null -> {
+                        TopicsGridView(
+                            topics = currentCategory.topics,
+                            onSelectTopic = { t -> selectedLegacyTopicId = t.id },
+                            onDeleteTopic = { tid ->
+                                HiddenNotesManager.deleteTopic(context, currentCategory.id, tid, hiddenAccountKey)
+                                hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
+                            },
+                            onLongClickTopic = { t ->
+                                actionItemType = "TOPIC"
+                                actionItemId = t.id
+                                actionItemParentId = currentCategory.id
+                                actionItemCurrentName = t.title
+                                showActionDialog = true
                             }
                         )
                     }
@@ -507,18 +563,19 @@ fun NotesV2Screen(
                             isFullScreen = isFullScreenEditor,
                             onToggleFullScreen = { isFullScreenEditor = !isFullScreenEditor },
                             onUpdateContent = { text, format ->
-                                if (currentTopic == null) {
+                                val targetTopic = currentTopic
+                                if (targetTopic == null) {
                                     if (isUltraPrivateMode) {
-                                        HiddenNotesManager.addTopic(context, currentCategory.id, currentCategory.name)
-                                        hiddenCategories = HiddenNotesManager.loadCategories(context)
+                                        HiddenNotesManager.addTopic(context, currentCategory.id, currentCategory.name, hiddenAccountKey)
+                                        hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
                                     } else {
                                         onAddTopic(currentCategory.id, currentCategory.name)
                                     }
                                 } else if (isUltraPrivateMode) {
-                                    HiddenNotesManager.updateTopic(context, currentCategory.id, currentTopic.id, text, format)
-                                    hiddenCategories = HiddenNotesManager.loadCategories(context)
+                                    HiddenNotesManager.updateTopic(context, currentCategory.id, targetTopic.id, text, format, hiddenAccountKey)
+                                    hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
                                 } else {
-                                    onUpdateTopic(currentCategory.id, currentTopic.id, text, format)
+                                    onUpdateTopic(currentCategory.id, targetTopic.id, text, format)
                                 }
                             }
                         )
@@ -534,6 +591,7 @@ fun NotesV2Screen(
                                 onToggleRepeatToday = { id -> onToggleRepeatToday?.invoke(id) },
                                 onUpdateRepeatName = { id, name -> onUpdateRepeatItemName?.invoke(id, name) },
                                 onDeleteRepeat = { id -> onDeleteRepeatItem?.invoke(id) },
+                                onAddSubItem = { pid, title -> onAddRepeatSubItem?.invoke(pid, title) },
                                 onToggleSubToday = { pid, sid -> onToggleRepeatSubToday?.invoke(pid, sid) },
                                 onUpdateSubTitle = { pid, sid, title -> onUpdateRepeatSubTitle?.invoke(pid, sid, title) },
                                 onDeleteSub = { pid, sid -> onDeleteRepeatSub?.invoke(pid, sid) }
@@ -550,7 +608,7 @@ fun NotesV2Screen(
                         }
                     }
 
-                    // ── Check Tab (Requirements 2 & 3): Sentences + 1s Hold Edit/Delete WITHOUT comments ──
+                    // ── Check Tab: Headings + Click Inline Expandable Notes + 1s Hold Edit/Delete ──
                     activeSectionTab == "CHECK" -> {
                         CheckRulesSectionView(
                             rules = effectiveCheckRules,
@@ -559,6 +617,13 @@ fun NotesV2Screen(
                                     onUpdateCheckRule.invoke(ruleId, newTitle)
                                 } else {
                                     localCheckRules = LocalCheckRulesStore.updateRule(context, ruleId, newTitle)
+                                }
+                            },
+                            onUpdateRuleNotes = { ruleId, newNotes ->
+                                if (onUpdateCheckRuleNotes != null) {
+                                    onUpdateCheckRuleNotes.invoke(ruleId, newNotes)
+                                } else {
+                                    localCheckRules = LocalCheckRulesStore.updateRuleNotes(context, ruleId, newNotes)
                                 }
                             },
                             onDeleteRule = { ruleId ->
@@ -571,7 +636,7 @@ fun NotesV2Screen(
                         )
                     }
 
-                    // ── Learn Tab beside Check (Requirement 7): Sections + double-tap grey & bottom ──
+                    // ── Learn Tab beside Check: 2-column half-width cards + sections ──
                     activeSectionTab == "LEARN" -> {
                         LearnSectionView(
                             learnSections = learnSections,
@@ -586,12 +651,26 @@ fun NotesV2Screen(
                         )
                     }
 
+                    // ── Links Tab beside Learn: Sections + pasted links opening externally ──
+                    activeSectionTab == "LINKS" -> {
+                        LinksSectionView(
+                            linkSections = linkSections,
+                            selectedSection = selectedLinkSection,
+                            linkItems = linkItems,
+                            onSelectSection = { selectedLinkSection = it },
+                            onAddSection = { onAddLinkSection?.invoke(it) },
+                            onDeleteSection = { onDeleteLinkSection?.invoke(it) },
+                            onUpdateLink = { id, title, url -> onUpdateLinkItem?.invoke(id, title, url) },
+                            onDeleteLink = { id -> onDeleteLinkItem?.invoke(id) }
+                        )
+                    }
+
                     // ── Level 1 / Recursive Tree Folder Grid for Active Tab ──
                     else -> {
                         Column(modifier = Modifier.fillMaxSize()) {
                             Text(
                                 text = when {
-                                    isUltraPrivateMode -> "SECRET NOTES"
+                                    isUltraPrivateMode -> if (currentFolderId != null) folderBreadcrumbs.lastOrNull()?.second ?: "SECRET FOLDER" else "SECRET NOTES"
                                     currentFolderId != null -> folderBreadcrumbs.lastOrNull()?.second ?: "FOLDER"
                                     isMainAccount -> "NOTES"
                                     else -> "BOOK"
@@ -611,19 +690,20 @@ fun NotesV2Screen(
                                     } else {
                                         if (cat.topics.isEmpty()) {
                                             if (isUltraPrivateMode) {
-                                                HiddenNotesManager.addTopic(context, cat.id, cat.name)
-                                                hiddenCategories = HiddenNotesManager.loadCategories(context)
+                                                HiddenNotesManager.addTopic(context, cat.id, cat.name, hiddenAccountKey)
+                                                hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
                                             } else {
                                                 onAddTopic(cat.id, cat.name)
                                             }
                                         }
+                                        selectedLegacyTopicId = null
                                         selectedCategoryId = cat.id
                                     }
                                 },
                                 onDeleteCategory = { catId ->
                                     if (isUltraPrivateMode) {
-                                        HiddenNotesManager.deleteCategory(context, catId)
-                                        hiddenCategories = HiddenNotesManager.loadCategories(context)
+                                        HiddenNotesManager.deleteCategory(context, catId, hiddenAccountKey)
+                                        hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
                                     } else {
                                         onDeleteCategory(catId)
                                     }
@@ -642,8 +722,9 @@ fun NotesV2Screen(
             }
         }
 
-        // ── 4. Bottom Area: [+ New] + Search Pill or Add Input Bar ("enter the name" + "Okay") ──
-        if (selectedCategoryId == null) {
+        // ── 4. Bottom Area: [+ New] + Search Pill or Add Input Bar ──
+        val inLegacyMultiTopicGrid = isUltraPrivateMode && currentCategory != null && !currentCategory.isFolder && currentCategory.topics.size > 1 && selectedLegacyTopicId == null
+        if (selectedCategoryId == null || inLegacyMultiTopicGrid) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -660,18 +741,23 @@ fun NotesV2Screen(
                         keyboardController?.show()
                     }
 
-                    val showLayerToggle = isMainAccount && !isUltraPrivateMode && (
-                        (activeSectionTab == "DISCIPLINE" && selectedRepeatParentId == null) ||
-                        activeSectionTab == "GENERAL"
-                    )
+                    val showLayerToggle = (isUltraPrivateMode && currentCategory == null) ||
+                        (isMainAccount && !isUltraPrivateMode && (
+                            (activeSectionTab == "DISCIPLINE" && selectedRepeatParentId == null) ||
+                            activeSectionTab == "GENERAL"
+                        ))
 
                     val submitCurrentInput = {
                         val clean = addInputText.trim()
                         if (clean.isNotBlank()) {
                             if (isUltraPrivateMode) {
-                                HiddenNotesManager.addCategory(context, clean)
-                                selectedCategoryId = null
-                                hiddenCategories = HiddenNotesManager.loadCategories(context)
+                                if (currentCategory != null) {
+                                    HiddenNotesManager.addTopic(context, currentCategory.id, clean, hiddenAccountKey)
+                                } else {
+                                    HiddenNotesManager.addCategoryTree(context, clean, currentFolderId, addIsTwoLayer, hiddenAccountKey)
+                                    selectedCategoryId = null
+                                }
+                                hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
                             } else if (activeSectionTab == "DISCIPLINE") {
                                 if (isMainAccount && onAddRepeatItem != null) {
                                     val pid = selectedRepeatParentId
@@ -691,6 +777,25 @@ fun NotesV2Screen(
                                 }
                             } else if (activeSectionTab == "LEARN") {
                                 onAddLearnItem?.invoke(selectedLearnSection, clean)
+                            } else if (activeSectionTab == "LINKS") {
+                                val parts = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+                                val detectedUrl = parts.lastOrNull {
+                                    it.contains("http://", ignoreCase = true) ||
+                                        it.contains("https://", ignoreCase = true) ||
+                                        it.contains(".")
+                                } ?: clean
+                                val customTitle = if (parts.size > 1 && detectedUrl != clean) {
+                                    clean.removeSuffix(detectedUrl).trim()
+                                } else ""
+                                val autoTitle = customTitle.ifBlank {
+                                    detectedUrl
+                                        .removePrefix("https://")
+                                        .removePrefix("http://")
+                                        .removePrefix("www.")
+                                        .substringBefore("/")
+                                        .ifBlank { detectedUrl }
+                                }
+                                onAddLinkItem?.invoke(selectedLinkSection, autoTitle, detectedUrl)
                             } else {
                                 if (isMainAccount && onAddCategoryTree != null) {
                                     onAddCategoryTree.invoke("GENERAL", clean, currentFolderId, addIsTwoLayer)
@@ -778,7 +883,7 @@ fun NotesV2Screen(
                                 decorationBox = { innerTextField ->
                                     if (addInputText.isEmpty()) {
                                         Text(
-                                            text = "enter the name",
+                                            text = if (activeSectionTab == "LINKS") "paste link (e.g. https://...)" else "enter the name",
                                             color = Color(0xFF94A3B8),
                                             fontSize = 14.5.sp
                                         )
@@ -978,10 +1083,19 @@ fun NotesV2Screen(
                         TextButton(
                             onClick = {
                                 showActionDialog = false
-                                if (actionItemType == "CATEGORY") {
-                                    onDeleteCategory(actionItemId)
+                                if (isUltraPrivateMode) {
+                                    if (actionItemType == "CATEGORY") {
+                                        HiddenNotesManager.deleteCategory(context, actionItemId, hiddenAccountKey)
+                                    } else {
+                                        HiddenNotesManager.deleteTopic(context, actionItemParentId, actionItemId, hiddenAccountKey)
+                                    }
+                                    hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
                                 } else {
-                                    onDeleteTopic(actionItemParentId, actionItemId)
+                                    if (actionItemType == "CATEGORY") {
+                                        onDeleteCategory(actionItemId)
+                                    } else {
+                                        onDeleteTopic(actionItemParentId, actionItemId)
+                                    }
                                 }
                             }
                         ) {
@@ -1040,10 +1154,19 @@ fun NotesV2Screen(
                         onClick = {
                             val clean = renameInputText.trim().uppercase()
                             if (clean.isNotEmpty()) {
-                                if (actionItemType == "CATEGORY") {
-                                    onUpdateCategory?.invoke(actionItemId, clean)
+                                if (isUltraPrivateMode) {
+                                    if (actionItemType == "CATEGORY") {
+                                        HiddenNotesManager.updateCategory(context, actionItemId, clean, hiddenAccountKey)
+                                    } else {
+                                        HiddenNotesManager.updateTopicTitle(context, actionItemParentId, actionItemId, clean, hiddenAccountKey)
+                                    }
+                                    hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
                                 } else {
-                                    onUpdateTopicTitle?.invoke(actionItemParentId, actionItemId, clean)
+                                    if (actionItemType == "CATEGORY") {
+                                        onUpdateCategory?.invoke(actionItemId, clean)
+                                    } else {
+                                        onUpdateTopicTitle?.invoke(actionItemParentId, actionItemId, clean)
+                                    }
                                 }
                             }
                             showRenameDialog = false
@@ -1095,14 +1218,17 @@ fun NotesV2Screen(
             }
         }
 
-        // ── 6. Hidden Pattern Unlock Dialog for Ultra-Private section (Owner Past App Only) ──
-        if (showHiddenUnlockDialog && scopedJointUserId == null) {
+        // ── 6. Hidden Pattern Unlock Dialog for Ultra-Private Secret Files ──
+        if (showHiddenUnlockDialog) {
             HiddenPatternUnlockDialog(
+                accountKey = hiddenAccountKey,
                 onSuccess = {
                     showHiddenUnlockDialog = false
                     isUltraPrivateMode = true
                     activeSectionTab = "HIDDEN"
-                    hiddenCategories = HiddenNotesManager.loadCategories(context)
+                    folderPathIds = emptyList()
+                    selectedLegacyTopicId = null
+                    hiddenCategories = HiddenNotesManager.loadCategories(context, hiddenAccountKey)
                     selectedCategoryId = null
                     Toast.makeText(context, "Ultra-Private workspace unlocked", Toast.LENGTH_SHORT).show()
                 },
@@ -1246,10 +1372,10 @@ private fun NotesBreadcrumbTabRow(
 
         if (categoryName == null && folderBreadcrumbs.isEmpty()) {
             // Level 1 Tabs:
-            // Main: [ NOTES ] [ CHECK ] [ LEARN ] (holding NOTES for 2s opens hidden password prompt silently)
+            // Main: [ NOTES ] [ CHECK ] [ LEARN ] [ LINKS ] (holding NOTES/GENERAL for 2s opens hidden password prompt silently)
             // Joint: [ GENERAL ] [ CHECK ]
             val tabItems = if (isMainAccount) {
-                listOf("GENERAL" to "NOTES", "CHECK" to "CHECK", "LEARN" to "LEARN")
+                listOf("GENERAL" to "NOTES", "CHECK" to "CHECK", "LEARN" to "LEARN", "LINKS" to "LINKS")
             } else {
                 listOf("GENERAL" to "GENERAL", "CHECK" to "CHECK")
             }
@@ -1275,7 +1401,7 @@ private fun NotesBreadcrumbTabRow(
                             } else Modifier
                         )
                         .then(
-                            if (isMainAccount && tabKey == "GENERAL") {
+                            if (tabKey == "GENERAL") {
                                 Modifier.pointerInput(tabKey) {
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false)
@@ -1349,12 +1475,22 @@ private fun NotesBreadcrumbTabRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (topicName != null) {
+                Text(
+                    text = "> $topicName",
+                    color = Color(0xFFE879F9),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
 
 /**
- * Level 1: Categories 2-Column Grid (Image 1)
+ * Level 1: Categories 2-Column Grid (Freely scrollable whether sparse or full)
  */
 @Composable
 private fun CategoriesGridView(
@@ -1363,38 +1499,57 @@ private fun CategoriesGridView(
     onDeleteCategory: (Long) -> Unit,
     onLongClickCategory: (NoteCategory) -> Unit = {}
 ) {
-    if (categories.isEmpty()) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Scroll up from bottom to add category",
-                color = Color(0xFF94A3B8),
-                fontSize = 14.sp
-            )
-        }
-    } else {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(categories, key = { it.id }) { cat ->
-                GlowingNoteCard(
-                    title = cat.name,
-                    isFolder = cat.isFolder,
-                    onClick = { onSelectCategory(cat) },
-                    onLongClick = { onLongClickCategory(cat) }
-                )
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val minFiller = (maxHeight * 0.72f).coerceAtLeast(180.dp)
+        if (categories.isEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(minFiller),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Tap + New below to add note or folder",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+                item { Spacer(Modifier.height(maxHeight * 0.45f)) }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(categories, key = { it.id }) { cat ->
+                    GlowingNoteCard(
+                        title = cat.name,
+                        isFolder = cat.isFolder,
+                        onClick = { onSelectCategory(cat) },
+                        onLongClick = { onLongClickCategory(cat) }
+                    )
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    val rows = (categories.size + 1) / 2
+                    val fillerH = if (rows <= 5) minFiller * 0.85f else 110.dp
+                    Spacer(Modifier.height(fillerH))
+                }
             }
         }
     }
 }
 
 /**
- * Level 2: Inside Category - Topics 2-Column Grid (Image 2)
+ * Level 2: Inside Category - Topics 2-Column Grid (Freely scrollable)
  */
 @Composable
 private fun TopicsGridView(
@@ -1403,30 +1558,49 @@ private fun TopicsGridView(
     onDeleteTopic: (Long) -> Unit,
     onLongClickTopic: (NoteTopic) -> Unit = {}
 ) {
-    if (topics.isEmpty()) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Scroll up from bottom to add topic",
-                color = Color(0xFF94A3B8),
-                fontSize = 14.sp
-            )
-        }
-    } else {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(topics, key = { it.id }) { topic ->
-                GlowingNoteCard(
-                    title = topic.title,
-                    onClick = { onSelectTopic(topic) },
-                    onLongClick = { onLongClickTopic(topic) }
-                )
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val minFiller = (maxHeight * 0.72f).coerceAtLeast(180.dp)
+        if (topics.isEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(minFiller),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Tap + New below to add topic",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+                item { Spacer(Modifier.height(maxHeight * 0.45f)) }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(topics, key = { it.id }) { topic ->
+                    GlowingNoteCard(
+                        title = topic.title,
+                        onClick = { onSelectTopic(topic) },
+                        onLongClick = { onLongClickTopic(topic) }
+                    )
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    val rows = (topics.size + 1) / 2
+                    val fillerH = if (rows <= 5) minFiller * 0.85f else 110.dp
+                    Spacer(Modifier.height(fillerH))
+                }
             }
         }
     }
@@ -1934,65 +2108,84 @@ private fun SearchResultsGrid(
     results: List<NoteSearchResult>,
     onSelectResult: (NoteSearchResult) -> Unit
 ) {
-    if (results.isEmpty()) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "No matching notes found",
-                color = Color(0xFF94A3B8),
-                fontSize = 14.5.sp
-            )
-        }
-    } else {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(results, key = { "${it.categoryId}-${it.topicId}-${it.title}" }) { res ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color(0xFF220E49), Color(0xFF14072C))
-                            )
-                        )
-                        .border(1.6.dp, Color(0xFFA855F7), RoundedCornerShape(16.dp))
-                        .shadow(elevation = 10.dp, shape = RoundedCornerShape(16.dp), spotColor = Color(0xFFA855F7))
-                        .clickable { onSelectResult(res) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val minFiller = (maxHeight * 0.72f).coerceAtLeast(180.dp)
+        if (results.isEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(minFiller),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = res.title,
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Black,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = res.subtitle,
-                            color = Color(0xFFA78BFA),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "No matching notes found",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 14.5.sp
                         )
                     }
+                }
+                item { Spacer(Modifier.height(maxHeight * 0.45f)) }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(results, key = { "${it.categoryId}-${it.topicId}-${it.title}" }) { res ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color(0xFF220E49), Color(0xFF14072C))
+                                )
+                            )
+                            .border(1.6.dp, Color(0xFFA855F7), RoundedCornerShape(16.dp))
+                            .shadow(elevation = 10.dp, shape = RoundedCornerShape(16.dp), spotColor = Color(0xFFA855F7))
+                            .clickable { onSelectResult(res) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = res.title,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Black,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = res.subtitle,
+                                color = Color(0xFFA78BFA),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    val rows = (results.size + 1) / 2
+                    val fillerH = if (rows <= 5) minFiller * 0.85f else 110.dp
+                    Spacer(Modifier.height(fillerH))
                 }
             }
         }
@@ -2326,48 +2519,168 @@ private fun DisciplineRulesSectionView(
 private fun CheckRulesSectionView(
     rules: List<com.vni.app.ui.joint.JointCheckRule>,
     onUpdateRule: (ruleId: String, newTitle: String) -> Unit,
+    onUpdateRuleNotes: (ruleId: String, newNotes: String) -> Unit = { _, _ -> },
     onDeleteRule: (ruleId: String) -> Unit
 ) {
     var actionTargetRule by remember { mutableStateOf<com.vni.app.ui.joint.JointCheckRule?>(null) }
     var editTargetRule by remember { mutableStateOf<com.vni.app.ui.joint.JointCheckRule?>(null) }
     var editRuleText by remember { mutableStateOf("") }
+    var expandedRuleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    if (rules.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = "No check sentences yet.\nTap + New below to add one.",
-                color = Color(0xFF94A3B8),
-                fontSize = 14.sp,
-                textAlign = TextAlign.Center
-            )
-        }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 18.dp)
-        ) {
-            items(rules, key = { it.ruleId }) { rule ->
-                val currentRule by rememberUpdatedState(rule)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.horizontalGradient(listOf(Color(0xFF14082D), Color(0xFF0E0521))))
-                        .border(1.3.dp, Color(0xFF7C3AED), RoundedCornerShape(16.dp))
-                        .pointerInput(rule.ruleId) {
-                            detectTapGestures(
-                                onLongPress = { actionTargetRule = currentRule }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val minFiller = (maxHeight * 0.72f).coerceAtLeast(180.dp)
+        if (rules.isEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(minFiller),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No check headings yet.\nTap + New below to add one.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                item { Spacer(Modifier.height(maxHeight * 0.45f)) }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                items(rules, key = { it.ruleId }) { rule ->
+                    val currentRule by rememberUpdatedState(rule)
+                    val isExpanded = rule.ruleId in expandedRuleIds
+                    var noteDraft by remember(rule.ruleId) { mutableStateOf(rule.notes) }
+                    LaunchedEffect(rule.notes) {
+                        if (rule.notes != noteDraft) noteDraft = rule.notes
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Brush.verticalGradient(listOf(Color(0xFF14082D), Color(0xFF0E0521))))
+                            .border(
+                                width = if (isExpanded) 1.6.dp else 1.3.dp,
+                                color = if (isExpanded) Color(0xFFE879F9) else Color(0xFF7C3AED),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .animateContentSize(
+                                animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f)
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(rule.ruleId) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            expandedRuleIds = if (currentRule.ruleId in expandedRuleIds) {
+                                                expandedRuleIds - currentRule.ruleId
+                                            } else {
+                                                expandedRuleIds + currentRule.ruleId
+                                            }
+                                        },
+                                        onLongPress = { actionTargetRule = currentRule }
+                                    )
+                                }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rule.title,
+                                    color = Color.White,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                if (!isExpanded && rule.notes.isNotBlank()) {
+                                    Text(
+                                        text = rule.notes.lines().firstOrNull()?.take(48) ?: "",
+                                        color = Color(0xFFA78BFA),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isExpanded) "▲" else "▼",
+                                color = if (isExpanded) Color(0xFFE879F9) else Color(0xFF94A3B8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        .padding(horizontal = 16.dp, vertical = 13.dp)
-                ) {
-                    Text(
-                        text = rule.title,
-                        color = Color.White,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically(animationSpec = tween(220)) + fadeIn(),
+                            exit = shrinkVertically(animationSpec = tween(180)) + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(Color(0xFF7C3AED).copy(alpha = 0.45f))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 76.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF0A0418))
+                                        .border(1.dp, Color(0xFF6D28D9), RoundedCornerShape(12.dp))
+                                        .padding(12.dp)
+                                ) {
+                                    BasicTextField(
+                                        value = noteDraft,
+                                        onValueChange = { updated ->
+                                            noteDraft = updated
+                                            onUpdateRuleNotes(currentRule.ruleId, updated)
+                                        },
+                                        textStyle = TextStyle(
+                                            color = Color.White,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 20.sp
+                                        ),
+                                        cursorBrush = SolidColor(Color(0xFFA855F7)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        decorationBox = { inner ->
+                                            if (noteDraft.isEmpty()) {
+                                                Text(
+                                                    text = "Write notes for this check item...",
+                                                    color = Color(0xFF64748B),
+                                                    fontSize = 13.5.sp
+                                                )
+                                            }
+                                            inner()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    val fillerH = if (rules.size <= 5) minFiller * 0.78f else 90.dp
+                    Spacer(Modifier.height(fillerH))
                 }
             }
         }
@@ -2462,7 +2775,8 @@ private object LocalCheckRulesStore {
                     ruleId = o.optString("ruleId"),
                     title = o.optString("title"),
                     createdByUserId = o.optString("createdByUserId"),
-                    createdAt = o.optLong("createdAt", 0L)
+                    createdAt = o.optLong("createdAt", 0L),
+                    notes = o.optString("notes", "")
                 )
             }
         } catch (_: Exception) {
@@ -2478,10 +2792,12 @@ private object LocalCheckRulesStore {
                 put("title", r.title)
                 put("createdByUserId", r.createdByUserId)
                 put("createdAt", r.createdAt)
+                put("notes", r.notes)
             })
         }
         context.getSharedPreferences(PREF_NAME, android.content.Context.MODE_PRIVATE)
             .edit().putString("rules_json", arr.toString()).apply()
+        com.vni.app.data.PersistentStorageManager.backupData(context)
     }
 
     fun addRule(context: android.content.Context, title: String): List<com.vni.app.ui.joint.JointCheckRule> {
@@ -2497,6 +2813,12 @@ private object LocalCheckRulesStore {
 
     fun updateRule(context: android.content.Context, ruleId: String, newTitle: String): List<com.vni.app.ui.joint.JointCheckRule> {
         val next = loadRules(context).map { if (it.ruleId == ruleId) it.copy(title = newTitle) else it }
+        save(context, next)
+        return next
+    }
+
+    fun updateRuleNotes(context: android.content.Context, ruleId: String, newNotes: String): List<com.vni.app.ui.joint.JointCheckRule> {
+        val next = loadRules(context).map { if (it.ruleId == ruleId) it.copy(notes = newNotes) else it }
         save(context, next)
         return next
     }

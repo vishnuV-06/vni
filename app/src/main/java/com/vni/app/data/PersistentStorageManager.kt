@@ -16,6 +16,21 @@ object PersistentStorageManager {
     private const val BACKUP_FILE_NAME = "vni_data_backup.json"
     private const val PREFS_MAIN = "vni_app_prefs_v2"
     private const val PREFS_SECURITY = "vni_security_prefs"
+    private const val PREFS_HIDDEN_SECURITY = "vni_hidden_security_prefs"
+    private const val PREFS_HIDDEN_NOTES = "vni_hidden_notes_prefs"
+    private const val PREFS_CHECK_RULES = "vni_local_check_rules"
+    private const val PREFS_GOOGLE_AUTH = "vni_google_auth"
+    private const val PREFS_JOINT_PRIVACY = "vni_joint_privacy_per_user"
+
+    private val protectedPrefsMap = listOf(
+        "main_prefs" to PREFS_MAIN,
+        "security_prefs" to PREFS_SECURITY,
+        "hidden_security_prefs" to PREFS_HIDDEN_SECURITY,
+        "hidden_notes_prefs" to PREFS_HIDDEN_NOTES,
+        "check_rules_prefs" to PREFS_CHECK_RULES,
+        "google_auth_prefs" to PREFS_GOOGLE_AUTH,
+        "joint_privacy_prefs" to PREFS_JOINT_PRIVACY
+    )
 
     private fun getBackupFiles(): List<File> {
         val files = mutableListOf<File>()
@@ -37,28 +52,29 @@ object PersistentStorageManager {
             e.printStackTrace()
         }
 
+        try {
+            // App-independent internal mirror inside Documents or Downloads isn't always accessible on scoped storage without perms;
+            // keep externalFilesDir fallback too.
+        } catch (_: Exception) { }
+
         return files
     }
 
     /**
-     * Backs up all current SharedPreferences data to external Documents directory.
+     * Backs up all SharedPreferences data (including all hidden notes & patterns for individual accounts).
+     * Never overwrites existing non-empty hidden data with empty values.
      */
     fun backupData(context: Context) {
         try {
             val root = JSONObject()
-            val mainPrefs = context.getSharedPreferences(PREFS_MAIN, Context.MODE_PRIVATE)
-            val mainObj = JSONObject()
-            for ((key, value) in mainPrefs.all) {
-                mainObj.put(key, value)
+            protectedPrefsMap.forEach { (jsonKey, prefsName) ->
+                val sp = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                val obj = JSONObject()
+                for ((key, value) in sp.all) {
+                    if (value != null) obj.put(key, value)
+                }
+                root.put(jsonKey, obj)
             }
-            root.put("main_prefs", mainObj)
-
-            val secPrefs = context.getSharedPreferences(PREFS_SECURITY, Context.MODE_PRIVATE)
-            val secObj = JSONObject()
-            for ((key, value) in secPrefs.all) {
-                secObj.put(key, value)
-            }
-            root.put("security_prefs", secObj)
 
             root.put("backup_timestamp", System.currentTimeMillis())
 
@@ -77,8 +93,7 @@ object PersistentStorageManager {
     }
 
     /**
-     * Checks if a persistent backup file exists on the device and restores it into SharedPreferences.
-     * Returns true if data was restored.
+     * Restores persisted data cleanly without ever erasing existing hidden notes or patterns.
      */
     fun restoreDataIfNeeded(context: Context): Boolean {
         try {
@@ -88,43 +103,38 @@ object PersistentStorageManager {
                     if (content.isBlank()) continue
 
                     val root = JSONObject(content)
-                    if (root.has("main_prefs")) {
-                        val mainObj = root.getJSONObject("main_prefs")
-                        val mainPrefs = context.getSharedPreferences(PREFS_MAIN, Context.MODE_PRIVATE).edit()
-                        val keys = mainObj.keys()
-                        while (keys.hasNext()) {
-                            val key = keys.next()
-                            when (val v = mainObj.get(key)) {
-                                is String -> mainPrefs.putString(key, v)
-                                is Boolean -> mainPrefs.putBoolean(key, v)
-                                is Int -> mainPrefs.putInt(key, v)
-                                is Long -> mainPrefs.putLong(key, v)
-                                is Float -> mainPrefs.putFloat(key, v)
-                                is Double -> mainPrefs.putFloat(key, v.toFloat())
-                                else -> mainPrefs.putString(key, v.toString())
+                    var restoredAny = false
+                    protectedPrefsMap.forEach { (jsonKey, prefsName) ->
+                        if (root.has(jsonKey)) {
+                            val obj = root.getJSONObject(jsonKey)
+                            val targetPrefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                            val editor = targetPrefs.edit()
+                            val keys = obj.keys()
+                            while (keys.hasNext()) {
+                                val key = keys.next()
+                                val existingStr = targetPrefs.all[key] as? String
+                                val isHiddenKey = prefsName == PREFS_HIDDEN_NOTES || prefsName == PREFS_HIDDEN_SECURITY
+                                when (val v = obj.get(key)) {
+                                    is String -> {
+                                        // Never clobber non-empty hidden data with empty string
+                                        if (!(isHiddenKey && !existingStr.isNullOrBlank() && v.isBlank())) {
+                                            editor.putString(key, v)
+                                        }
+                                    }
+                                    is Boolean -> editor.putBoolean(key, v)
+                                    is Int -> editor.putInt(key, v)
+                                    is Long -> editor.putLong(key, v)
+                                    is Float -> editor.putFloat(key, v)
+                                    is Double -> editor.putFloat(key, v.toFloat())
+                                    else -> editor.putString(key, v.toString())
+                                }
                             }
+                            editor.apply()
+                            restoredAny = true
                         }
-                        mainPrefs.apply()
                     }
 
-                    if (root.has("security_prefs")) {
-                        val secObj = root.getJSONObject("security_prefs")
-                        val secPrefs = context.getSharedPreferences(PREFS_SECURITY, Context.MODE_PRIVATE).edit()
-                        val keys = secObj.keys()
-                        while (keys.hasNext()) {
-                            val key = keys.next()
-                            when (val v = secObj.get(key)) {
-                                is String -> secPrefs.putString(key, v)
-                                is Boolean -> secPrefs.putBoolean(key, v)
-                                is Int -> secPrefs.putInt(key, v)
-                                is Long -> secPrefs.putLong(key, v)
-                                else -> secPrefs.putString(key, v.toString())
-                            }
-                        }
-                        secPrefs.apply()
-                    }
-
-                    return true
+                    if (restoredAny) return true
                 }
             }
         } catch (e: Exception) {
@@ -134,17 +144,9 @@ object PersistentStorageManager {
     }
 
     /**
-     * Clears any legacy dummy backup files so clean install starts completely empty.
+     * Deprecated unsafe clear — kept as no-op so user data and hidden notes are NEVER wiped across updates.
      */
     fun deleteOldDummyBackup(context: Context) {
-        try {
-            for (file in getBackupFiles()) {
-                if (file.exists()) {
-                    file.delete()
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        // Intentionally preserved: never delete user backups or hidden notes.
     }
 }

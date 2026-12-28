@@ -7,7 +7,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -213,21 +215,30 @@ fun SentenceV2Screen(
             ) {
                 when {
                     searchQuery.isNotBlank() && selectedHeadingId == null -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(searchResults, key = { it.id }) { mh ->
-                                SentenceGlowingCard(
-                                    title = mh.heading,
-                                    onClick = {
-                                        selectedHeadingId = mh.id
-                                        searchQuery = ""
-                                    },
-                                    onLongPress = { headingToDelete = mh }
-                                )
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val minFiller = (maxHeight * 0.72f).coerceAtLeast(180.dp)
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                contentPadding = PaddingValues(bottom = 24.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(searchResults, key = { it.id }) { mh ->
+                                    SentenceGlowingCard(
+                                        title = mh.heading,
+                                        onClick = {
+                                            selectedHeadingId = mh.id
+                                            searchQuery = ""
+                                        },
+                                        onLongPress = { headingToDelete = mh }
+                                    )
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    val rows = (searchResults.size + 1) / 2
+                                    val fillerH = if (rows <= 5) minFiller * 0.85f else 110.dp
+                                    Spacer(Modifier.height(fillerH))
+                                }
                             }
                         }
                     }
@@ -242,27 +253,49 @@ fun SentenceV2Screen(
                     }
 
                     else -> {
-                        if (motiveHeadings.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    "Tap CATEGORIES or + New to add a heading",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 13.5.sp
-                                )
-                            }
-                        } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                items(motiveHeadings, key = { it.id }) { mh ->
-                                    SentenceGlowingCard(
-                                        title = mh.heading,
-                                        onClick = { selectedHeadingId = mh.id },
-                                        onLongPress = { headingToDelete = mh }
-                                    )
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val minFiller = (maxHeight * 0.72f).coerceAtLeast(180.dp)
+                            if (motiveHeadings.isEmpty()) {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = 24.dp)
+                                ) {
+                                    item {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(minFiller),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                "Tap CATEGORIES or + New to add a heading",
+                                                color = Color(0xFF94A3B8),
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
+                                    }
+                                    item { Spacer(Modifier.height(maxHeight * 0.45f)) }
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(2),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    contentPadding = PaddingValues(bottom = 24.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(motiveHeadings, key = { it.id }) { mh ->
+                                        SentenceGlowingCard(
+                                            title = mh.heading,
+                                            onClick = { selectedHeadingId = mh.id },
+                                            onLongPress = { headingToDelete = mh }
+                                        )
+                                    }
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        val rows = (motiveHeadings.size + 1) / 2
+                                        val fillerH = if (rows <= 5) minFiller * 0.85f else 110.dp
+                                        Spacer(Modifier.height(fillerH))
+                                    }
                                 }
                             }
                         }
@@ -565,14 +598,17 @@ private fun SentencePointsEditorView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 260.dp),
                 textStyle = TextStyle(color = Color.White, fontSize = 14.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
                 cursorBrush = SolidColor(Color(0xFFA855F7)),
                 decorationBox = { innerTextField ->
-                    if (textFieldValue.text.isEmpty()) {
-                        Text("Write each point on a new line...", color = Color(0xFF64748B), fontSize = 14.5.sp)
+                    Box(modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 420.dp)) {
+                        if (textFieldValue.text.isEmpty()) {
+                            Text("Write each point on a new line...", color = Color(0xFF64748B), fontSize = 14.5.sp)
+                        }
+                        innerTextField()
                     }
-                    innerTextField()
                 }
             )
         }

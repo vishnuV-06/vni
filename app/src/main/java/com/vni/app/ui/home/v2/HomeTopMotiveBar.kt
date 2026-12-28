@@ -224,8 +224,15 @@ fun HomeTopMotiveBar(
                             )
                             .clickable {
                                 JointSyncManager.flushAllQueuesForUser(context, JointCrypto.OWNER_USER_ID) { count ->
-                                    val msg = if (count > 0) "Sent $count Joint update(s)!" else "All Joint updates already synced."
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    com.vni.app.SimpleHomeViewModel.uploadMainAccountToFirebaseFromContext(context) { mainOk, mainErr ->
+                                        val msg = when {
+                                            mainOk && count > 0 -> "Uploaded changes + $count Joint update(s) to Firebase!"
+                                            mainOk -> "All app changes uploaded to Firebase!"
+                                            count > 0 -> "Sent $count Joint update(s). ${mainErr ?: ""}".trim()
+                                            else -> mainErr ?: "Upload queued — will auto-sync when online."
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             },
                         contentAlignment = Alignment.Center

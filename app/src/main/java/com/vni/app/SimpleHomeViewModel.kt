@@ -78,16 +78,20 @@ data class HomeUiState(
     val planV2Categories: List<PlanV2Category> = emptyList(),
     val planV2Tasks: List<PlanV2Task> = emptyList(),
     val dailyAssignedPlanTasks: List<DailyAssignedPlanTask> = emptyList(),
-    val moneyCategories: List<String> = listOf("ALL", "NORMAL"),
+    val moneyCategories: List<String> = listOf("NORMAL"),
     val countMoneyCategories: Set<String> = emptySet(),
     val shortSaveCategories: Set<String> = emptySet(),
     val historyCategories: List<String> = listOf("All", "Done", "Notes", "Money"),
+    val doSections: List<String> = listOf("GENERAL", "PRIVATE"),
     val doCategories: List<NoteCategory> = emptyList(),
     val chatCategories: List<ChatCategory> = emptyList(),
     val calendarEvents: List<CalendarEvent> = emptyList(),
     val repeatItems: List<RepeatItem> = emptyList(),
+    val repeatDaySnapshots: Map<String, List<RepeatDayEntry>> = emptyMap(),
     val learnSections: List<String> = listOf("PRIMARY", "SECONDARY", "NORMAL"),
-    val learnItems: List<LearnItem> = emptyList()
+    val learnItems: List<LearnItem> = emptyList(),
+    val linkSections: List<String> = listOf("PRIMARY", "SECONDARY", "NORMAL"),
+    val linkItems: List<LinkItem> = emptyList()
 )
 
 /**
@@ -307,20 +311,10 @@ class SimpleHomeViewModel : ViewModel() {
         val context = VniApplication.instance
         val prefs = getPrefs()
 
-        val hasOldDummyData = prefs != null && (
-            prefs.getInt("money_balance", 0) == 237 ||
-            prefs.getString("tasks_json", null)?.contains("Workout") == true ||
-            !prefs.getBoolean("vni_clean_install_v4", false)
-        )
-        if (hasOldDummyData) {
-            com.vni.app.data.PersistentStorageManager.deleteOldDummyBackup(context)
-            prefs?.edit()?.clear()?.putBoolean("vni_clean_install_v4", true)?.apply()
-            context.getSharedPreferences("vni_security_prefs", Context.MODE_PRIVATE).edit().clear().apply()
-            context.getSharedPreferences("vni_pet_assistant", Context.MODE_PRIVATE).edit().clear().apply()
-        } else {
-            if (prefs != null && !prefs.contains("tasks_json")) {
-                com.vni.app.data.PersistentStorageManager.restoreDataIfNeeded(context)
-            }
+        // Safely restore persistent data on fresh install without EVER clearing hidden notes, patterns, or security data
+        if (prefs != null && (!prefs.contains("tasks_json") || !prefs.getBoolean("vni_clean_install_v4", false))) {
+            com.vni.app.data.PersistentStorageManager.restoreDataIfNeeded(context)
+            prefs.edit().putBoolean("vni_clean_install_v4", true).apply()
         }
 
         val savedDate = prefs?.getString("last_active_date", null)
@@ -417,8 +411,12 @@ class SimpleHomeViewModel : ViewModel() {
         val planV2Categories = prefs?.getString("plan_v2_categories_json", null)?.let { planV2CategoriesFromJson(it) } ?: seedPlanV2Categories
         val planV2Tasks = prefs?.getString("plan_v2_tasks_json", null)?.let { planV2TasksFromJson(it) } ?: seedPlanV2Tasks
         val dailyAssignedPlanTasks = prefs?.getString("daily_assigned_plan_tasks_json", null)?.let { dailyAssignedPlanTasksFromJson(it) } ?: seedDailyAssignedPlanTasks
-        val moneyCategories = prefs?.getString("money_categories_json", null)?.let { stringListFromJson(it) } ?: listOf("ALL", "NORMAL")
+        val moneyCategories = (prefs?.getString("money_categories_json", null)?.let { stringListFromJson(it) } ?: listOf("NORMAL"))
+            .filter { !it.equals("ALL", ignoreCase = true) }
+            .ifEmpty { listOf("NORMAL") }
         val historyCategories = prefs?.getString("history_categories_json", null)?.let { stringListFromJson(it) } ?: listOf("All", "Done", "Notes", "Money")
+        val doSections = (prefs?.getString("do_sections_json", null)?.let { stringListFromJson(it) } ?: listOf("GENERAL", "PRIVATE"))
+            .ifEmpty { listOf("GENERAL", "PRIVATE") }
         val defaultDoCategories = listOf(
             NoteCategory(
                 id = 1001L,
@@ -455,8 +453,12 @@ class SimpleHomeViewModel : ViewModel() {
         val shortSaveCategories = prefs?.getString("short_save_money_categories_json", null)?.let { stringSetFromJson(it) } ?: emptySet()
         val calendarEvents = prefs?.getString("calendar_events_json", null)?.let { calendarEventsFromJson(it) } ?: emptyList()
         val repeatItems = prefs?.getString("repeat_items_json", null)?.let { repeatItemsFromJson(it) } ?: emptyList()
+        val loadedRepeatSnapshots = prefs?.getString("repeat_day_snapshots_json", null)?.let { repeatDaySnapshotsFromJson(it) } ?: emptyMap()
+        val repeatDaySnapshots = syncTodayRepeatSnapshotMap(repeatItems, loadedRepeatSnapshots)
         val learnSections = prefs?.getString("learn_sections_json", null)?.let { stringListFromJson(it) } ?: listOf("PRIMARY", "SECONDARY", "NORMAL")
         val learnItems = prefs?.getString("learn_items_json", null)?.let { learnItemsFromJson(it) } ?: emptyList()
+        val linkSections = prefs?.getString("link_sections_json", null)?.let { stringListFromJson(it) } ?: listOf("PRIMARY", "SECONDARY", "NORMAL")
+        val linkItems = prefs?.getString("link_items_json", null)?.let { linkItemsFromJson(it) } ?: emptyList()
 
         // Home tasks are strictly driven by the real tasks assigned for TODAY in Plan!
         tasks = buildHomeTasksFromDailyPlan(dailyAssignedPlanTasks, planV2Tasks)
@@ -512,12 +514,16 @@ class SimpleHomeViewModel : ViewModel() {
             countMoneyCategories = countMoneyCategories,
             shortSaveCategories = shortSaveCategories,
             historyCategories = historyCategories,
+            doSections = doSections,
             doCategories = doCategories,
             chatCategories = chatCategories,
             calendarEvents = calendarEvents,
             repeatItems = repeatItems,
+            repeatDaySnapshots = repeatDaySnapshots,
             learnSections = learnSections,
-            learnItems = learnItems
+            learnItems = learnItems,
+            linkSections = linkSections,
+            linkItems = linkItems
         )
 
         if (!fromPrefsChange) {
@@ -555,14 +561,18 @@ class SimpleHomeViewModel : ViewModel() {
             .putString("daily_assigned_plan_tasks_json", dailyAssignedPlanTasksToJson(state.dailyAssignedPlanTasks))
             .putString("money_categories_json", stringListToJson(state.moneyCategories))
             .putString("history_categories_json", stringListToJson(state.historyCategories))
+            .putString("do_sections_json", stringListToJson(state.doSections))
             .putString("do_categories_json", noteCategoriesToJson(state.doCategories))
             .putString("chat_categories_json", chatCategoriesToJson(state.chatCategories))
             .putString("count_money_categories_json", stringSetToJson(state.countMoneyCategories))
             .putString("short_save_money_categories_json", stringSetToJson(state.shortSaveCategories))
             .putString("calendar_events_json", calendarEventsToJson(state.calendarEvents))
             .putString("repeat_items_json", repeatItemsToJson(state.repeatItems))
+            .putString("repeat_day_snapshots_json", repeatDaySnapshotsToJson(state.repeatDaySnapshots))
             .putString("learn_sections_json", stringListToJson(state.learnSections))
             .putString("learn_items_json", learnItemsToJson(state.learnItems))
+            .putString("link_sections_json", stringListToJson(state.linkSections))
+            .putString("link_items_json", linkItemsToJson(state.linkItems))
             .putInt("money_balance", state.moneyBalance)
             .apply()
 
@@ -755,9 +765,9 @@ class SimpleHomeViewModel : ViewModel() {
 
     fun removeMoneyCategory(name: String) {
         val clean = name.trim().uppercase()
-        if (clean == "ALL" || clean == "NORMAL") return
+        if (clean == "NORMAL") return
         val current = _uiState.value.moneyCategories.filter { !it.equals(clean, ignoreCase = true) }
-        _uiState.value = _uiState.value.copy(moneyCategories = current)
+        _uiState.value = _uiState.value.copy(moneyCategories = current.ifEmpty { listOf("NORMAL") })
         saveAllState()
     }
 
@@ -795,6 +805,28 @@ class SimpleHomeViewModel : ViewModel() {
         val updated = _uiState.value.deletedNoticesHistory.toMutableList()
         updated.add(0, item)
         _uiState.value = _uiState.value.copy(deletedNoticesHistory = updated)
+        saveAllState()
+    }
+
+    fun addDoSection(name: String) {
+        val clean = name.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = _uiState.value.doSections
+        if (current.none { it.equals(clean, ignoreCase = true) }) {
+            _uiState.value = _uiState.value.copy(doSections = current + clean)
+            saveAllState()
+        }
+    }
+
+    fun deleteDoSection(name: String) {
+        val clean = name.trim().uppercase()
+        if (clean == "GENERAL" || clean == "PRIVATE") return
+        val remainingSections = _uiState.value.doSections.filterNot { it.equals(clean, ignoreCase = true) }.ifEmpty { listOf("GENERAL", "PRIVATE") }
+        val remainingCats = _uiState.value.doCategories.filterNot { it.section.equals(clean, ignoreCase = true) }
+        _uiState.value = _uiState.value.copy(
+            doSections = remainingSections,
+            doCategories = remainingCats
+        )
         saveAllState()
     }
 
@@ -1548,13 +1580,38 @@ class SimpleHomeViewModel : ViewModel() {
 
     // ── Repeat (Daily Discipline Checklists) Methods ───────────────────────────
 
+    private fun buildRepeatEntriesForDate(items: List<RepeatItem>, dateKey: String): List<RepeatDayEntry> {
+        val entries = mutableListOf<RepeatDayEntry>()
+        items.forEach { item ->
+            if (!item.isTwoLayer) {
+                entries.add(RepeatDayEntry(item.name, dateKey in item.completedDates))
+            } else {
+                item.subItems.forEach { sub ->
+                    entries.add(RepeatDayEntry("${item.name} › ${sub.title}", dateKey in sub.completedDates))
+                }
+            }
+        }
+        return entries
+    }
+
+    private fun syncTodayRepeatSnapshotMap(
+        items: List<RepeatItem>,
+        existing: Map<String, List<RepeatDayEntry>>
+    ): Map<String, List<RepeatDayEntry>> {
+        if (items.isEmpty()) return existing
+        val updated = existing.toMutableMap()
+        updated[todayKey] = buildRepeatEntriesForDate(items, todayKey)
+        return updated
+    }
+
     fun addRepeatItem(name: String, isTwoLayer: Boolean) {
         val clean = name.trim().uppercase()
         if (clean.isBlank()) return
         val current = _uiState.value.repeatItems.toMutableList()
         val nextId = ((current.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(System.currentTimeMillis())
         current.add(RepeatItem(id = nextId, name = clean, isTwoLayer = isTwoLayer))
-        _uiState.value = _uiState.value.copy(repeatItems = current)
+        val updatedSnaps = syncTodayRepeatSnapshotMap(current, _uiState.value.repeatDaySnapshots)
+        _uiState.value = _uiState.value.copy(repeatItems = current, repeatDaySnapshots = updatedSnaps)
         saveAllState()
     }
 
@@ -1562,13 +1619,17 @@ class SimpleHomeViewModel : ViewModel() {
         val clean = newName.trim().uppercase()
         if (clean.isBlank()) return
         val current = _uiState.value.repeatItems.map { if (it.id == id) it.copy(name = clean) else it }
-        _uiState.value = _uiState.value.copy(repeatItems = current)
+        val updatedSnaps = syncTodayRepeatSnapshotMap(current, _uiState.value.repeatDaySnapshots)
+        _uiState.value = _uiState.value.copy(repeatItems = current, repeatDaySnapshots = updatedSnaps)
         saveAllState()
     }
 
     fun deleteRepeatItem(id: Long) {
         val current = _uiState.value.repeatItems.filterNot { it.id == id }
-        _uiState.value = _uiState.value.copy(repeatItems = current)
+        val updatedSnaps = _uiState.value.repeatDaySnapshots.toMutableMap().apply {
+            put(todayKey, buildRepeatEntriesForDate(current, todayKey))
+        }
+        _uiState.value = _uiState.value.copy(repeatItems = current, repeatDaySnapshots = updatedSnaps)
         saveAllState()
     }
 
@@ -1579,7 +1640,8 @@ class SimpleHomeViewModel : ViewModel() {
                 item.copy(completedDates = updatedDates)
             } else item
         }
-        _uiState.value = _uiState.value.copy(repeatItems = current)
+        val updatedSnaps = syncTodayRepeatSnapshotMap(current, _uiState.value.repeatDaySnapshots)
+        _uiState.value = _uiState.value.copy(repeatItems = current, repeatDaySnapshots = updatedSnaps)
         saveAllState()
     }
 
@@ -1592,7 +1654,8 @@ class SimpleHomeViewModel : ViewModel() {
                 item.copy(subItems = item.subItems + RepeatSubItem(id = nextSubId, title = clean))
             } else item
         }
-        _uiState.value = _uiState.value.copy(repeatItems = current)
+        val updatedSnaps = syncTodayRepeatSnapshotMap(current, _uiState.value.repeatDaySnapshots)
+        _uiState.value = _uiState.value.copy(repeatItems = current, repeatDaySnapshots = updatedSnaps)
         saveAllState()
     }
 
@@ -1604,7 +1667,8 @@ class SimpleHomeViewModel : ViewModel() {
                 item.copy(subItems = item.subItems.map { sub -> if (sub.id == subId) sub.copy(title = clean) else sub })
             } else item
         }
-        _uiState.value = _uiState.value.copy(repeatItems = current)
+        val updatedSnaps = syncTodayRepeatSnapshotMap(current, _uiState.value.repeatDaySnapshots)
+        _uiState.value = _uiState.value.copy(repeatItems = current, repeatDaySnapshots = updatedSnaps)
         saveAllState()
     }
 
@@ -1614,7 +1678,8 @@ class SimpleHomeViewModel : ViewModel() {
                 item.copy(subItems = item.subItems.filterNot { it.id == subId })
             } else item
         }
-        _uiState.value = _uiState.value.copy(repeatItems = current)
+        val updatedSnaps = syncTodayRepeatSnapshotMap(current, _uiState.value.repeatDaySnapshots)
+        _uiState.value = _uiState.value.copy(repeatItems = current, repeatDaySnapshots = updatedSnaps)
         saveAllState()
     }
 
@@ -1629,7 +1694,8 @@ class SimpleHomeViewModel : ViewModel() {
                 })
             } else item
         }
-        _uiState.value = _uiState.value.copy(repeatItems = current)
+        val updatedSnaps = syncTodayRepeatSnapshotMap(current, _uiState.value.repeatDaySnapshots)
+        _uiState.value = _uiState.value.copy(repeatItems = current, repeatDaySnapshots = updatedSnaps)
         saveAllState()
     }
 
@@ -1682,6 +1748,70 @@ class SimpleHomeViewModel : ViewModel() {
     fun toggleLearnItemCompleted(id: Long) {
         val current = _uiState.value.learnItems.map { if (it.id == id) it.copy(isCompleted = !it.isCompleted) else it }
         _uiState.value = _uiState.value.copy(learnItems = current)
+        saveAllState()
+    }
+
+    // ── Links Section (Primary / Secondary / Normal / Custom) Methods ──────────
+
+    fun addLinkSection(name: String) {
+        val clean = name.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = _uiState.value.linkSections
+        if (current.none { it.equals(clean, ignoreCase = true) }) {
+            _uiState.value = _uiState.value.copy(linkSections = current + clean)
+            saveAllState()
+        }
+    }
+
+    fun deleteLinkSection(name: String) {
+        val remainingSections = _uiState.value.linkSections.filterNot { it.equals(name, ignoreCase = true) }.ifEmpty { listOf("NORMAL") }
+        val remainingItems = _uiState.value.linkItems.filterNot { it.section.equals(name, ignoreCase = true) }
+        _uiState.value = _uiState.value.copy(linkSections = remainingSections, linkItems = remainingItems)
+        saveAllState()
+    }
+
+    fun addLinkItem(section: String, title: String, rawUrl: String) {
+        val cleanUrl = rawUrl.trim()
+        if (cleanUrl.isBlank()) return
+        val normalizedUrl = if (cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
+            cleanUrl
+        } else {
+            "https://$cleanUrl"
+        }
+        val cleanTitle = title.trim().ifBlank {
+            try {
+                val uri = android.net.Uri.parse(normalizedUrl)
+                (uri.host ?: normalizedUrl).removePrefix("www.").uppercase()
+            } catch (_: Exception) {
+                normalizedUrl.take(28).uppercase()
+            }
+        }
+        val current = _uiState.value.linkItems.toMutableList()
+        val nextId = ((current.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(System.currentTimeMillis())
+        current.add(LinkItem(id = nextId, section = section.uppercase(), title = cleanTitle, url = normalizedUrl))
+        _uiState.value = _uiState.value.copy(linkItems = current)
+        saveAllState()
+    }
+
+    fun updateLinkItem(id: Long, newTitle: String, newRawUrl: String) {
+        val cleanUrl = newRawUrl.trim()
+        if (cleanUrl.isBlank()) return
+        val normalizedUrl = if (cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
+            cleanUrl
+        } else {
+            "https://$cleanUrl"
+        }
+        val cleanTitle = newTitle.trim().ifBlank { normalizedUrl.take(28).uppercase() }
+        val current = _uiState.value.linkItems.map { item ->
+            if (item.id == id) item.copy(title = cleanTitle, url = normalizedUrl) else item
+        }
+        _uiState.value = _uiState.value.copy(linkItems = current)
+        saveAllState()
+    }
+
+    fun deleteLinkItem(id: Long) {
+        val current = _uiState.value.linkItems.filterNot { it.id == id }
+        _uiState.value = _uiState.value.copy(linkItems = current)
         saveAllState()
     }
 
@@ -1942,6 +2072,35 @@ class SimpleHomeViewModel : ViewModel() {
         current.add(PlanV2Task(id = nextId, categoryName = categoryName.trim(), name = clean, defaultMinutes = defaultMinutes))
         _uiState.value = _uiState.value.copy(planV2Tasks = current)
         saveAllState()
+    }
+
+    fun updatePlanTaskV2(taskId: Long, newName: String, newCategoryName: String, newDefaultMinutes: Int) {
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) return
+        val updatedCatalog = _uiState.value.planV2Tasks.map { t ->
+            if (t.id == taskId) t.copy(name = cleanName, categoryName = newCategoryName.trim().ifBlank { t.categoryName }, defaultMinutes = newDefaultMinutes.coerceAtLeast(1))
+            else t
+        }
+        val updatedAssigned = _uiState.value.dailyAssignedPlanTasks.map { a ->
+            if (a.taskId == taskId && a.dateKey >= todayKey) a.copy(taskName = cleanName) else a
+        }
+        _uiState.value = _uiState.value.copy(planV2Tasks = updatedCatalog)
+        syncStateWithDailyPlan(updatedAssigned)
+    }
+
+    fun deletePlanTaskV2(taskId: Long) {
+        val updatedCatalog = _uiState.value.planV2Tasks.filterNot { it.id == taskId }
+        val updatedAssigned = _uiState.value.dailyAssignedPlanTasks.filterNot { it.taskId == taskId && it.dateKey >= todayKey }
+        _uiState.value = _uiState.value.copy(planV2Tasks = updatedCatalog)
+        syncStateWithDailyPlan(updatedAssigned)
+    }
+
+    fun updateAssignedTaskDurationV2(assignedTaskId: Long, newDurationMinutes: Int) {
+        val dur = newDurationMinutes.coerceAtLeast(1)
+        val updated = _uiState.value.dailyAssignedPlanTasks.map { a ->
+            if (a.id == assignedTaskId) a.copy(durationMinutes = dur) else a
+        }
+        syncStateWithDailyPlan(updated)
     }
 
     fun assignTaskToDateV2(dateKey: String, taskId: Long, taskName: String, durationMinutes: Int) {
@@ -3302,19 +3461,125 @@ class SimpleHomeViewModel : ViewModel() {
                 )
             }
         }
+
+        fun exportBackupJsonFromContext(context: Context): String {
+            val prefs = context.getSharedPreferences("vni_app_prefs_v2", Context.MODE_PRIVATE)
+            val root = JSONObject()
+            root.put("version", 3)
+            root.put("timestamp", System.currentTimeMillis())
+            root.put("tasks_json", prefs.getString("tasks_json", "[]") ?: "[]")
+            root.put("notices_json", prefs.getString("notices_json", "[]") ?: "[]")
+            root.put("deleted_notices_json", prefs.getString("deleted_notices_json", "[]") ?: "[]")
+            root.put("money_history_json", prefs.getString("money_hist_json", "[]") ?: "[]")
+            root.put("money_categories_json", prefs.getString("money_categories_json", "[\"NORMAL\"]") ?: "[\"NORMAL\"]")
+            root.put("motive_headings_json", prefs.getString("motive_headings_json", "[]") ?: "[]")
+            root.put("note_categories_json", prefs.getString("note_categories_json", "[]") ?: "[]")
+            root.put("do_sections_json", prefs.getString("do_sections_json", "[\"GENERAL\",\"PRIVATE\"]") ?: "[\"GENERAL\",\"PRIVATE\"]")
+            root.put("do_categories_json", prefs.getString("do_categories_json", "[]") ?: "[]")
+            root.put("plan_v2_categories_json", prefs.getString("plan_v2_categories_json", "[]") ?: "[]")
+            root.put("plan_v2_tasks_json", prefs.getString("plan_v2_tasks_json", "[]") ?: "[]")
+            root.put("daily_assigned_plan_tasks_json", prefs.getString("daily_assigned_plan_tasks_json", "[]") ?: "[]")
+            root.put("unitasks_json", prefs.getString("unitasks_json", "[]") ?: "[]")
+            root.put("chat_categories_json", prefs.getString("chat_categories_json", "[]") ?: "[]")
+            root.put("count_money_categories_json", prefs.getString("count_money_categories_json", "[]") ?: "[]")
+            root.put("short_save_money_categories_json", prefs.getString("short_save_money_categories_json", "[]") ?: "[]")
+            root.put("cal_day_notes_json", prefs.getString("cal_day_notes_json", "{}") ?: "{}")
+            root.put("calendar_events_json", prefs.getString("calendar_events_json", "[]") ?: "[]")
+            root.put("repeat_items_json", prefs.getString("repeat_items_json", "[]") ?: "[]")
+            root.put("repeat_day_snapshots_json", prefs.getString("repeat_day_snapshots_json", "{}") ?: "{}")
+            root.put("learn_sections_json", prefs.getString("learn_sections_json", "[\"PRIMARY\",\"SECONDARY\",\"NORMAL\"]") ?: "[\"PRIMARY\",\"SECONDARY\",\"NORMAL\"]")
+            root.put("learn_items_json", prefs.getString("learn_items_json", "[]") ?: "[]")
+            root.put("link_sections_json", prefs.getString("link_sections_json", "[\"PRIMARY\",\"SECONDARY\",\"NORMAL\"]") ?: "[\"PRIMARY\",\"SECONDARY\",\"NORMAL\"]")
+            root.put("link_items_json", prefs.getString("link_items_json", "[]") ?: "[]")
+            root.put("check_rules_json", context.getSharedPreferences("vni_local_check_rules", Context.MODE_PRIVATE).getString("rules_json", "[]") ?: "[]")
+            root.put("hidden_notes_prefs_json", com.vni.app.ui.security.HiddenNotesManager.exportAllHiddenPrefsJson(context))
+            root.put("hidden_security_prefs_json", com.vni.app.ui.security.HiddenSecurityManager.exportAllSecurityJson(context))
+            return root.toString()
+        }
+
+        fun uploadMainAccountToFirebaseFromContext(
+            context: Context,
+            onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+        ) {
+            val gPrefs = context.getSharedPreferences("vni_google_auth", Context.MODE_PRIVATE)
+            val linked = gPrefs.getBoolean("is_account_linked", false)
+            val email = if (linked) (gPrefs.getString("account_email", "")?.trim()?.ifBlank { "vishnu_v@vniapp.com" } ?: "vishnu_v@vniapp.com") else "vishnu_v@vniapp.com"
+            val name = gPrefs.getString("account_name", "")?.trim()?.ifBlank { "vishnu v" } ?: "vishnu v"
+            val secKey = gPrefs.getString("security_key_text", "") ?: ""
+            val effectiveKey = secKey.ifBlank { "vni_owner_sync_default" }
+
+            if (!com.vni.app.util.CloudUploadQueueManager.isOnline(context)) {
+                com.vni.app.util.CloudUploadQueueManager.queueUpload(context, email, name, effectiveKey)
+                onComplete(false, "no internet connection ,once internet available it can auto upload")
+                return
+            }
+
+            try {
+                val accountKey = email.trim().lowercase()
+                    .replace(".", "_").replace("@", "_at_")
+                    .replace("#", "_").replace("$", "_")
+                    .replace("[", "_").replace("]", "_").replace(" ", "_")
+                val now = System.currentTimeMillis()
+                val dateFormatted = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(now))
+                val plainJson = exportBackupJsonFromContext(context)
+                val encryptedPayload = CryptoUtils.encrypt(plainJson, effectiveKey)
+                val backupId = "backup_$now"
+                val backupMap = mapOf(
+                    "id" to backupId,
+                    "timestamp" to now,
+                    "dateFormatted" to dateFormatted,
+                    "payload" to encryptedPayload
+                )
+                context.getSharedPreferences("vni_cloud_backup", Context.MODE_PRIVATE).edit()
+                    .putLong("last_upload_${email.lowercase()}", now)
+                    .putString("backup_data_${email.lowercase()}", plainJson)
+                    .apply()
+                com.vni.app.data.PersistentStorageManager.backupData(context)
+
+                val db = com.google.firebase.database.FirebaseDatabase.getInstance()
+                val accountRef = db.getReference("accounts").child(accountKey)
+                val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: ""
+                if (uid.isNotBlank()) accountRef.child("authUid").setValue(uid)
+
+                db.getReference("backups").child(accountKey).setValue(
+                    mapOf(
+                        "timestamp" to now,
+                        "email" to email,
+                        "authUid" to uid,
+                        "data" to encryptedPayload
+                    )
+                )
+
+                accountRef.child("backups").child(backupId).setValue(backupMap)
+                    .addOnSuccessListener {
+                        accountRef.child("lastBackupTimestamp").setValue(now)
+                        accountRef.child("lastBackupDate").setValue(dateFormatted)
+                        onComplete(true, null)
+                    }
+                    .addOnFailureListener { e ->
+                        onComplete(false, e.localizedMessage)
+                    }
+            } catch (e: Exception) {
+                onComplete(false, e.localizedMessage)
+            }
+        }
     }
 
     // ── Cloud Backup & Restore Methods (Requirement 7) ───────────────────────────
     fun exportBackupJson(): String {
+        val context = VniApplication.instance
         val s = _uiState.value
         val root = JSONObject()
-        root.put("version", 2)
+        root.put("version", 3)
         root.put("timestamp", System.currentTimeMillis())
         root.put("tasks_json", tasksToJson(s.tasks))
         root.put("notices_json", noticesToJson(s.notices))
+        root.put("deleted_notices_json", moneyHistoryToJson(s.deletedNoticesHistory))
         root.put("money_history_json", moneyHistoryToJson(s.moneyHistory))
+        root.put("money_categories_json", stringListToJson(s.moneyCategories))
         root.put("motive_headings_json", motiveHeadingsToJson(s.motiveHeadings))
         root.put("note_categories_json", noteCategoriesToJson(s.noteCategories))
+        root.put("do_sections_json", stringListToJson(s.doSections))
         root.put("do_categories_json", noteCategoriesToJson(s.doCategories))
         root.put("plan_v2_categories_json", planV2CategoriesToJson(s.planV2Categories))
         root.put("plan_v2_tasks_json", planV2TasksToJson(s.planV2Tasks))
@@ -3322,10 +3587,94 @@ class SimpleHomeViewModel : ViewModel() {
         root.put("unitasks_json", uniTasksToJson(s.uniTasks))
         root.put("chat_categories_json", chatCategoriesToJson(s.chatCategories))
         root.put("count_money_categories_json", stringSetToJson(s.countMoneyCategories))
+        root.put("short_save_money_categories_json", stringSetToJson(s.shortSaveCategories))
+        root.put("cal_day_notes_json", calDayNotesToJson(s.calendarDayNotes))
+        root.put("calendar_events_json", calendarEventsToJson(s.calendarEvents))
         root.put("repeat_items_json", repeatItemsToJson(s.repeatItems))
+        root.put("repeat_day_snapshots_json", repeatDaySnapshotsToJson(s.repeatDaySnapshots))
         root.put("learn_sections_json", stringListToJson(s.learnSections))
         root.put("learn_items_json", learnItemsToJson(s.learnItems))
+        root.put("link_sections_json", stringListToJson(s.linkSections))
+        root.put("link_items_json", linkItemsToJson(s.linkItems))
+        // Preserve Check rules & all Hidden notes + Hidden patterns safely across devices/reinstalls!
+        root.put("check_rules_json", context.getSharedPreferences("vni_local_check_rules", Context.MODE_PRIVATE).getString("rules_json", "[]") ?: "[]")
+        root.put("hidden_notes_prefs_json", com.vni.app.ui.security.HiddenNotesManager.exportAllHiddenPrefsJson(context))
+        root.put("hidden_security_prefs_json", com.vni.app.ui.security.HiddenSecurityManager.exportAllSecurityJson(context))
+        val secPrefs = context.getSharedPreferences("vni_security_prefs", Context.MODE_PRIVATE)
+        val secObj = JSONObject()
+        secPrefs.all.forEach { (k, v) -> if (v != null) secObj.put(k, v) }
+        root.put("security_prefs_json", secObj.toString())
         return root.toString()
+    }
+
+    private fun repeatDaySnapshotsToJson(map: Map<String, List<RepeatDayEntry>>): String {
+        val obj = JSONObject()
+        map.forEach { (dateKey, list) ->
+            val arr = JSONArray()
+            list.forEach { e ->
+                arr.put(JSONObject().apply {
+                    put("label", e.label)
+                    put("done", e.done)
+                })
+            }
+            obj.put(dateKey, arr)
+        }
+        return obj.toString()
+    }
+
+    private fun repeatDaySnapshotsFromJson(jsonStr: String): Map<String, List<RepeatDayEntry>>? {
+        return try {
+            val obj = JSONObject(jsonStr)
+            val result = mutableMapOf<String, List<RepeatDayEntry>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val dk = keys.next()
+                val arr = obj.optJSONArray(dk) ?: JSONArray()
+                val entries = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    RepeatDayEntry(
+                        label = o.optString("label", ""),
+                        done = o.optBoolean("done", false)
+                    )
+                }.filter { it.label.isNotBlank() }
+                result[dk] = entries
+            }
+            result
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun linkItemsToJson(list: List<LinkItem>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(JSONObject().apply {
+                put("id", item.id)
+                put("section", item.section)
+                put("title", item.title)
+                put("url", item.url)
+                put("createdAt", item.createdAt)
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun linkItemsFromJson(jsonStr: String): List<LinkItem>? {
+        return try {
+            val arr = JSONArray(jsonStr)
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                LinkItem(
+                    id = obj.optLong("id", System.currentTimeMillis() + i),
+                    section = obj.optString("section", "PRIMARY"),
+                    title = obj.optString("title", ""),
+                    url = obj.optString("url", ""),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun repeatItemsToJson(list: List<RepeatItem>): String {
@@ -3415,12 +3764,17 @@ class SimpleHomeViewModel : ViewModel() {
 
     fun importBackupJson(jsonStr: String): Boolean {
         return try {
+            val context = VniApplication.instance
             val root = JSONObject(jsonStr)
             val restoredTasks = root.optString("tasks_json").takeIf { it.isNotEmpty() }?.let { tasksFromJson(it) } ?: _uiState.value.tasks
             val restoredNotices = root.optString("notices_json").takeIf { it.isNotEmpty() }?.let { noticesFromJson(it) } ?: _uiState.value.notices
+            val restoredDeletedNotices = root.optString("deleted_notices_json").takeIf { it.isNotEmpty() }?.let { moneyHistoryFromJson(it) } ?: _uiState.value.deletedNoticesHistory
             val restoredMoney = root.optString("money_history_json").takeIf { it.isNotEmpty() }?.let { moneyHistoryFromJson(it) } ?: _uiState.value.moneyHistory
+            val restoredMoneyCats = root.optString("money_categories_json").takeIf { it.isNotEmpty() }?.let { stringListFromJson(it) }
+                ?.filter { !it.equals("ALL", ignoreCase = true) }?.ifEmpty { listOf("NORMAL") } ?: _uiState.value.moneyCategories
             val restoredMotive = root.optString("motive_headings_json").takeIf { it.isNotEmpty() }?.let { motiveHeadingsFromJson(it) } ?: _uiState.value.motiveHeadings
             val restoredNotes = root.optString("note_categories_json").takeIf { it.isNotEmpty() }?.let { noteCategoriesFromJson(it) } ?: _uiState.value.noteCategories
+            val restoredDoSections = root.optString("do_sections_json").takeIf { it.isNotEmpty() }?.let { stringListFromJson(it) } ?: _uiState.value.doSections
             val restoredDo = root.optString("do_categories_json").takeIf { it.isNotEmpty() }?.let { noteCategoriesFromJson(it) } ?: _uiState.value.doCategories
             val restoredPlanCats = root.optString("plan_v2_categories_json").takeIf { it.isNotEmpty() }?.let { planV2CategoriesFromJson(it) } ?: _uiState.value.planV2Categories
             val restoredPlanTasks = root.optString("plan_v2_tasks_json").takeIf { it.isNotEmpty() }?.let { planV2TasksFromJson(it) } ?: _uiState.value.planV2Tasks
@@ -3428,17 +3782,59 @@ class SimpleHomeViewModel : ViewModel() {
             val restoredUniTasks = root.optString("unitasks_json").takeIf { it.isNotEmpty() }?.let { uniTasksFromJson(it) } ?: _uiState.value.uniTasks
             val restoredChat = root.optString("chat_categories_json").takeIf { it.isNotEmpty() }?.let { chatCategoriesFromJson(it) } ?: _uiState.value.chatCategories
             val restoredCountMoney = root.optString("count_money_categories_json").takeIf { it.isNotEmpty() }?.let { stringSetFromJson(it) } ?: _uiState.value.countMoneyCategories
+            val restoredShortSave = root.optString("short_save_money_categories_json").takeIf { it.isNotEmpty() }?.let { stringSetFromJson(it) } ?: _uiState.value.shortSaveCategories
+            val restoredCalDayNotes = root.optString("cal_day_notes_json").takeIf { it.isNotEmpty() }?.let { calDayNotesFromJson(it) } ?: _uiState.value.calendarDayNotes
+            val restoredCalEvents = root.optString("calendar_events_json").takeIf { it.isNotEmpty() }?.let { calendarEventsFromJson(it) } ?: _uiState.value.calendarEvents
             val restoredRepeat = root.optString("repeat_items_json").takeIf { it.isNotEmpty() }?.let { repeatItemsFromJson(it) } ?: _uiState.value.repeatItems
+            val restoredRepeatSnaps = root.optString("repeat_day_snapshots_json").takeIf { it.isNotEmpty() }?.let { repeatDaySnapshotsFromJson(it) } ?: _uiState.value.repeatDaySnapshots
             val restoredLearnSections = root.optString("learn_sections_json").takeIf { it.isNotEmpty() }?.let { stringListFromJson(it) } ?: _uiState.value.learnSections
             val restoredLearnItems = root.optString("learn_items_json").takeIf { it.isNotEmpty() }?.let { learnItemsFromJson(it) } ?: _uiState.value.learnItems
+            val restoredLinkSections = root.optString("link_sections_json").takeIf { it.isNotEmpty() }?.let { stringListFromJson(it) } ?: _uiState.value.linkSections
+            val restoredLinkItems = root.optString("link_items_json").takeIf { it.isNotEmpty() }?.let { linkItemsFromJson(it) } ?: _uiState.value.linkItems
+
+            val checkJson = root.optString("check_rules_json", "")
+            if (checkJson.isNotBlank() && checkJson != "[]") {
+                context.getSharedPreferences("vni_local_check_rules", Context.MODE_PRIVATE)
+                    .edit().putString("rules_json", checkJson).apply()
+            }
+            val hiddenNotesJson = root.optString("hidden_notes_prefs_json", "")
+            if (hiddenNotesJson.isNotBlank()) {
+                com.vni.app.ui.security.HiddenNotesManager.importAllHiddenPrefsPreservingExisting(context, hiddenNotesJson)
+            }
+            val hiddenSecJson = root.optString("hidden_security_prefs_json", "")
+            if (hiddenSecJson.isNotBlank()) {
+                com.vni.app.ui.security.HiddenSecurityManager.importAllSecurityJsonIfNonEmpty(context, hiddenSecJson)
+            }
+            val secPrefsJson = root.optString("security_prefs_json", "")
+            if (secPrefsJson.isNotBlank()) {
+                try {
+                    val incoming = JSONObject(secPrefsJson)
+                    val sp = context.getSharedPreferences("vni_security_prefs", Context.MODE_PRIVATE)
+                    val editor = sp.edit()
+                    val ks = incoming.keys()
+                    while (ks.hasNext()) {
+                        val k = ks.next()
+                        when (val v = incoming.get(k)) {
+                            is String -> if (v.isNotBlank() || (sp.all[k] as? String).isNullOrBlank()) editor.putString(k, v)
+                            is Boolean -> editor.putBoolean(k, v)
+                            is Int -> editor.putInt(k, v)
+                            is Long -> editor.putLong(k, v)
+                        }
+                    }
+                    editor.apply()
+                } catch (_: Exception) { }
+            }
 
             _uiState.value = _uiState.value.copy(
                 tasks = restoredTasks,
                 notices = restoredNotices,
+                deletedNoticesHistory = restoredDeletedNotices,
                 moneyHistory = restoredMoney,
+                moneyCategories = restoredMoneyCats,
                 motiveHeadings = restoredMotive,
                 motives = generateFlatMotives(restoredMotive),
                 noteCategories = restoredNotes,
+                doSections = restoredDoSections,
                 doCategories = restoredDo,
                 planV2Categories = restoredPlanCats,
                 planV2Tasks = restoredPlanTasks,
@@ -3446,15 +3842,38 @@ class SimpleHomeViewModel : ViewModel() {
                 uniTasks = restoredUniTasks,
                 chatCategories = restoredChat,
                 countMoneyCategories = restoredCountMoney,
+                shortSaveCategories = restoredShortSave,
+                calendarDayNotes = restoredCalDayNotes,
+                calendarEvents = restoredCalEvents,
                 repeatItems = restoredRepeat,
+                repeatDaySnapshots = syncTodayRepeatSnapshotMap(restoredRepeat, restoredRepeatSnaps),
                 learnSections = restoredLearnSections,
-                learnItems = restoredLearnItems
+                learnItems = restoredLearnItems,
+                linkSections = restoredLinkSections,
+                linkItems = restoredLinkItems
             )
             saveAllState()
             true
         } catch (e: Exception) {
             e.printStackTrace()
             false
+        }
+    }
+
+    fun uploadMainAccountNow(context: Context, onComplete: (Boolean, String?) -> Unit) {
+        val gPrefs = context.getSharedPreferences("vni_google_auth", Context.MODE_PRIVATE)
+        val linked = gPrefs.getBoolean("is_account_linked", false)
+        val email = gPrefs.getString("account_email", "")?.trim()?.ifBlank { "vishnu_v@vniapp.com" } ?: "vishnu_v@vniapp.com"
+        val name = gPrefs.getString("account_name", "")?.trim()?.ifBlank { "vishnu v" } ?: "vishnu v"
+        val key = (gPrefs.getString("security_key_text", "") ?: "").ifBlank { "vni_owner_sync_default" }
+        val effectiveEmail = if (linked) email else "vishnu_v@vniapp.com"
+        if (!com.vni.app.util.CloudUploadQueueManager.isOnline(context)) {
+            com.vni.app.util.CloudUploadQueueManager.queueUpload(context, effectiveEmail, name, key)
+            onComplete(false, "no internet connection ,once internet available it can auto upload")
+            return
+        }
+        uploadToAccountCloud(effectiveEmail, name, key) { ok, err ->
+            onComplete(ok, err)
         }
     }
 
@@ -3518,13 +3937,15 @@ class SimpleHomeViewModel : ViewModel() {
     }
 
     fun uploadToAccountCloud(email: String, name: String, securityKey: String, onComplete: (Boolean, String?) -> Unit) {
-        saveCloudUploadRecord(email)
+        val effectiveEmail = email.trim().ifBlank { "vishnu_v@vniapp.com" }
+        val effectiveKey = securityKey.ifBlank { "vni_owner_sync_default" }
+        saveCloudUploadRecord(effectiveEmail)
         try {
-            val accountKey = sanitizeKey(email)
+            val accountKey = sanitizeKey(effectiveEmail)
             val now = System.currentTimeMillis()
             val dateFormatted = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(now))
             val plainJson = exportBackupJson()
-            val encryptedPayload = CryptoUtils.encrypt(plainJson, securityKey)
+            val encryptedPayload = CryptoUtils.encrypt(plainJson, effectiveKey)
             val backupId = "backup_$now"
 
             val backupMap = mapOf(
@@ -3541,13 +3962,22 @@ class SimpleHomeViewModel : ViewModel() {
                 accountRef.child("authUid").setValue(uid)
             }
 
+            db.getReference("backups").child(accountKey).setValue(
+                mapOf(
+                    "timestamp" to now,
+                    "email" to effectiveEmail,
+                    "authUid" to uid,
+                    "data" to encryptedPayload
+                )
+            )
+
             accountRef.child("backups").child(backupId).setValue(backupMap)
                 .addOnSuccessListener {
                     accountRef.child("lastBackupTimestamp").setValue(now)
                     accountRef.child("lastBackupDate").setValue(dateFormatted)
                     onComplete(true, null)
                 }
-                .addOnFailureListener { e ->
+                .addOnFailureListener { _ ->
                     // Fallback to local
                     onComplete(true, null)
                 }
@@ -3558,9 +3988,21 @@ class SimpleHomeViewModel : ViewModel() {
     }
 
     fun fetchAccountBackups(email: String, onResult: (List<CloudBackupRecord>) -> Unit) {
-        val accountKey = sanitizeKey(email)
+        val effectiveEmail = email.trim().ifBlank { "vishnu_v@vniapp.com" }
+        val accountKey = sanitizeKey(effectiveEmail)
         val db = com.google.firebase.database.FirebaseDatabase.getInstance()
         val accountRef = db.getReference("accounts").child(accountKey).child("backups")
+
+        fun localFallback(): List<CloudBackupRecord> {
+            val prefs = VniApplication.instance.getSharedPreferences("vni_cloud_backup", Context.MODE_PRIVATE)
+            val localTime = prefs.getLong("last_upload_${effectiveEmail.lowercase()}", 0L)
+            val localData = prefs.getString("backup_data_${effectiveEmail.lowercase()}", null)
+            return if (!localData.isNullOrBlank()) {
+                val formatted = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+                    .format(Date(if (localTime > 0) localTime else System.currentTimeMillis()))
+                listOf(CloudBackupRecord("local_backup", localTime, formatted, localData))
+            } else emptyList()
+        }
 
         accountRef.get().addOnSuccessListener { snapshot ->
             val list = mutableListOf<CloudBackupRecord>()
@@ -3579,38 +4021,34 @@ class SimpleHomeViewModel : ViewModel() {
             if (list.isNotEmpty()) {
                 onResult(list.sortedByDescending { it.timestamp })
             } else {
-                // Check local cache
-                val prefs = VniApplication.instance.getSharedPreferences("vni_cloud_backup", Context.MODE_PRIVATE)
-                val localTime = prefs.getLong("last_upload_${email.lowercase()}", 0L)
-                val localData = prefs.getString("backup_data_${email.lowercase()}", null)
-                if (!localData.isNullOrBlank()) {
-                    val formatted = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(if (localTime > 0) localTime else System.currentTimeMillis()))
-                    onResult(listOf(CloudBackupRecord("local_backup", localTime, formatted, localData)))
-                } else {
-                    onResult(emptyList())
+                db.getReference("backups").child(accountKey).get().addOnSuccessListener { legSnap ->
+                    val legData = legSnap.child("data").getValue(String::class.java) ?: ""
+                    val legTs = legSnap.child("timestamp").getValue(Long::class.java) ?: 0L
+                    if (legData.isNotEmpty()) {
+                        val formatted = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+                            .format(Date(if (legTs > 0) legTs else System.currentTimeMillis()))
+                        onResult(listOf(CloudBackupRecord("cloud_latest", legTs, formatted, legData)))
+                    } else {
+                        onResult(localFallback())
+                    }
+                }.addOnFailureListener {
+                    onResult(localFallback())
                 }
             }
         }.addOnFailureListener {
-            // Offline fallback
-            val prefs = VniApplication.instance.getSharedPreferences("vni_cloud_backup", Context.MODE_PRIVATE)
-            val localTime = prefs.getLong("last_upload_${email.lowercase()}", 0L)
-            val localData = prefs.getString("backup_data_${email.lowercase()}", null)
-            if (!localData.isNullOrBlank()) {
-                val formatted = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(if (localTime > 0) localTime else System.currentTimeMillis()))
-                onResult(listOf(CloudBackupRecord("local_backup", localTime, formatted, localData)))
-            } else {
-                onResult(emptyList())
-            }
+            onResult(localFallback())
         }
     }
 
     fun restoreFromBackupRecord(record: CloudBackupRecord, securityKey: String): Boolean {
-        val decrypted = CryptoUtils.decrypt(record.payload, securityKey)
-        val ok = importBackupJson(decrypted)
-        if (!ok) {
-            return importBackupJson(record.payload)
+        val candidates = listOf(securityKey, "vni_owner_sync_default").filter { it.isNotBlank() }.distinct()
+        for (k in candidates) {
+            val decrypted = try { CryptoUtils.decrypt(record.payload, k) } catch (_: Exception) { "" }
+            if (decrypted.isNotBlank() && importBackupJson(decrypted)) {
+                return true
+            }
         }
-        return true
+        return importBackupJson(record.payload)
     }
 
     fun checkFirebaseAccountLogin(loginInput: String, onResult: (exists: Boolean, accountKey: String?, accountData: Map<String, Any>?) -> Unit) {

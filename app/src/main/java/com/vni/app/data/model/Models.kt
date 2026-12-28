@@ -220,6 +220,21 @@ data class LearnItem(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+/** Link entry inside Notes -> Links tab (Primary / Secondary / Normal / Custom) */
+data class LinkItem(
+    val id: Long = 0,
+    val section: String = "PRIMARY",
+    val title: String,
+    val url: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** Historical snapshot entry for daily Repeat ticks so later edits don't overwrite past day totals */
+data class RepeatDayEntry(
+    val label: String,
+    val done: Boolean
+)
+
 /** Scheduled task or unitask allocation within a section of a day plan (Image 1 & 3) */
 data class ScheduledTaskAllocation(
     val id: Long = 0,

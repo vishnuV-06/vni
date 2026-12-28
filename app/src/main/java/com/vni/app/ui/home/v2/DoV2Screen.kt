@@ -7,12 +7,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -78,14 +82,26 @@ fun DoV2Screen(
     onDeleteCategory: (Long) -> Unit,
     onAddPoint: (categoryId: Long, point: String) -> Unit,
     onDeletePoint: (categoryId: Long, topicId: Long, markCompletedInHistory: Boolean) -> Unit,
+    doSections: List<String> = listOf("GENERAL", "PRIVATE"),
+    onAddSection: (String) -> Unit = {},
+    onDeleteSection: (String) -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
 
-    var activeSectionTab by remember { mutableStateOf("GENERAL") } // "GENERAL" or "PRIVATE"
+    var activeSectionTab by remember { mutableStateOf("GENERAL") }
     var isPrivateUnlocked by remember { mutableStateOf(false) }
     var showPatternDialog by remember { mutableStateOf(false) }
+    var showAddSectionDialog by remember { mutableStateOf(false) }
+    var newSectionInput by remember { mutableStateOf("") }
+    var sectionToDelete by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(doSections) {
+        if (doSections.none { it.equals(activeSectionTab, ignoreCase = true) }) {
+            activeSectionTab = "GENERAL"
+        }
+    }
 
     var selectedCategoryId by remember { mutableStateOf<Long?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -165,13 +181,14 @@ fun DoV2Screen(
 
             Spacer(Modifier.height(6.dp))
 
-            // Breadcrumb & Tabs Row: [ DO ] [ GENERAL ] [ PRIVATE ]
+            // Breadcrumb & Dynamic Sections Row: [ DO ] [ GENERAL ] [ PRIVATE ] [ CUSTOM... ] [ + ]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // [ DO ] Pill
                 Box(
@@ -196,54 +213,73 @@ fun DoV2Screen(
                 }
 
                 if (selectedCategoryId == null) {
-                    // Tab 1: GENERAL
-                    val isGenSel = (activeSectionTab == "GENERAL")
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isGenSel) Color(0xFF6B21A8) else Color(0xFF160930))
-                            .border(1.dp, if (isGenSel) Color(0xFFA855F7) else Color(0xFF3B1668), RoundedCornerShape(12.dp))
-                            .clickable { activeSectionTab = "GENERAL" }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "GENERAL",
-                            color = if (isGenSel) Color.White else Color(0xFF94A3B8),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    doSections.forEach { sec ->
+                        val isPriv = sec.equals("PRIVATE", ignoreCase = true)
+                        val isGen = sec.equals("GENERAL", ignoreCase = true)
+                        val isSel = activeSectionTab.equals(sec, ignoreCase = true)
+                        val curSec by rememberUpdatedState(sec)
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSel) Color(0xFF6B21A8) else Color(0xFF160930))
+                                .border(1.dp, if (isSel) Color(0xFFA855F7) else Color(0xFF3B1668), RoundedCornerShape(12.dp))
+                                .pointerInput(sec, isPrivateUnlocked) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            if (isPriv && !isPrivateUnlocked) {
+                                                if (SecurityPatternManager.isPatternSet(context)) {
+                                                    showPatternDialog = true
+                                                } else {
+                                                    Toast.makeText(context, "Please set a Pattern in Settings first", Toast.LENGTH_LONG).show()
+                                                    onOpenSettings()
+                                                }
+                                            } else {
+                                                activeSectionTab = curSec
+                                            }
+                                        },
+                                        onLongPress = {
+                                            if (!isGen && !isPriv) {
+                                                sectionToDelete = curSec
+                                            }
+                                        }
+                                    )
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (isPriv) {
+                                    Icon(Icons.Default.Lock, "Private", tint = if (isSel) Color.White else Color(0xFF94A3B8), modifier = Modifier.size(12.dp))
+                                }
+                                Text(
+                                    text = sec.uppercase(),
+                                    color = if (isSel) Color.White else Color(0xFF94A3B8),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
 
-                    // Tab 2: PRIVATE (Protected by Pattern)
-                    val isPrivSel = (activeSectionTab == "PRIVATE")
+                    // [ + ] Add custom Do section (Requirement 14)
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isPrivSel) Color(0xFF6B21A8) else Color(0xFF160930))
-                            .border(1.dp, if (isPrivSel) Color(0xFFA855F7) else Color(0xFF3B1668), RoundedCornerShape(12.dp))
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1E0E3E))
+                            .border(1.dp, Color(0xFFA855F7), CircleShape)
                             .clickable {
-                                if (isPrivateUnlocked) {
-                                    activeSectionTab = "PRIVATE"
-                                } else {
-                                    if (SecurityPatternManager.isPatternSet(context)) {
-                                        showPatternDialog = true
-                                    } else {
-                                        Toast.makeText(context, "Please set a Pattern in Settings first", Toast.LENGTH_LONG).show()
-                                        onOpenSettings()
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                newSectionInput = ""
+                                showAddSectionDialog = true
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.Lock, "Private", tint = if (isPrivSel) Color.White else Color(0xFF94A3B8), modifier = Modifier.size(12.dp))
-                            Text(
-                                text = "PRIVATE",
-                                color = if (isPrivSel) Color.White else Color(0xFF94A3B8),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add Section",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
                     }
                 } else if (currentCategory != null) {
                     Text(
@@ -273,18 +309,19 @@ fun DoV2Screen(
 
             Spacer(Modifier.height(14.dp))
 
-            // Content Area (Layer 1: Headings Grid | Layer 2: Straight Points List)
-            Box(
+            // Content Area (Layer 1: Headings Grid | Layer 2: Straight Points List — all freely scrollable)
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .padding(horizontal = 16.dp)
             ) {
+                val minFiller = (maxHeight * 0.72f).coerceAtLeast(180.dp)
                 when {
                     searchQuery.isNotBlank() && selectedCategoryId == null -> {
-                        // Search Results List
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(searchResults) { res ->
@@ -306,23 +343,41 @@ fun DoV2Screen(
                                     }
                                 }
                             }
+                            item {
+                                val fillerH = if (searchResults.size <= 5) minFiller * 0.75f else 90.dp
+                                Spacer(Modifier.height(fillerH))
+                            }
                         }
                     }
 
-                    // Layer 2: Inside a Heading -> Shows Straight Horizontal Points Blocks
+                    // Layer 2: Inside a Heading -> Straight Horizontal Points Blocks
                     currentCategory != null -> {
                         if (currentCategory.topics.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "No points added yet.\nType below to add points to ${currentCategory.name}.",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 13.5.sp,
-                                    textAlign = TextAlign.Center
-                                )
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 24.dp)
+                            ) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(minFiller),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "No points added yet.\nType below to add points to ${currentCategory.name}.",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 13.5.sp,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                                item { Spacer(Modifier.height(maxHeight * 0.45f)) }
                             }
                         } else {
                             LazyColumn(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(bottom = 24.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 item {
@@ -342,25 +397,43 @@ fun DoV2Screen(
                                         }
                                     )
                                 }
+                                item {
+                                    val fillerH = if (currentCategory.topics.size <= 5) minFiller * 0.78f else 90.dp
+                                    Spacer(Modifier.height(fillerH))
+                                }
                             }
                         }
                     }
 
-                    // Layer 1: Headings Grid (Sleek 58.dp height)
+                    // Layer 1: Headings Grid (Sleek 58.dp height, freely scrollable)
                     else -> {
                         if (filteredCategories.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "Tap + New below to create a $activeSectionTab heading",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 13.5.sp
-                                )
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 24.dp)
+                            ) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(minFiller),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Tap + New below to create a $activeSectionTab heading",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 13.5.sp
+                                        )
+                                    }
+                                }
+                                item { Spacer(Modifier.height(maxHeight * 0.45f)) }
                             }
                         } else {
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(2),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
+                                contentPadding = PaddingValues(bottom = 24.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(filteredCategories, key = { it.id }) { cat ->
@@ -370,11 +443,89 @@ fun DoV2Screen(
                                         onLongPress = { categoryToDelete = cat }
                                     )
                                 }
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    val rows = (filteredCategories.size + 1) / 2
+                                    val fillerH = if (rows <= 5) minFiller * 0.85f else 110.dp
+                                    Spacer(Modifier.height(fillerH))
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+
+        if (showAddSectionDialog) {
+            AlertDialog(
+                onDismissRequest = { showAddSectionDialog = false },
+                containerColor = Color(0xFF14082D),
+                title = { Text("Add Do Section", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                text = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0A0418))
+                            .border(1.dp, Color(0xFF7C3AED), RoundedCornerShape(12.dp))
+                            .padding(12.dp)
+                    ) {
+                        BasicTextField(
+                            value = newSectionInput,
+                            onValueChange = { newSectionInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = Color.White, fontSize = 14.5.sp),
+                            cursorBrush = SolidColor(Color(0xFFA855F7)),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (newSectionInput.isEmpty()) Text("Section name...", color = Color(0xFF64748B), fontSize = 13.5.sp)
+                                inner()
+                            }
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val clean = newSectionInput.trim().uppercase()
+                        if (clean.isNotEmpty()) {
+                            onAddSection(clean)
+                            activeSectionTab = clean
+                        }
+                        showAddSectionDialog = false
+                    }) {
+                        Text("Add", color = Color(0xFFC084FC), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddSectionDialog = false }) {
+                        Text("Cancel", color = Color(0xFF94A3B8))
+                    }
+                }
+            )
+        }
+
+        sectionToDelete?.let { sec ->
+            AlertDialog(
+                onDismissRequest = { sectionToDelete = null },
+                containerColor = Color(0xFF14082D),
+                title = { Text("Delete Section \"$sec\"?", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                text = { Text("This deletes \"$sec\" and all headings inside it.", color = Color(0xFFCBD5E1), fontSize = 13.5.sp) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onDeleteSection(sec)
+                        if (activeSectionTab.equals(sec, ignoreCase = true)) {
+                            activeSectionTab = "GENERAL"
+                        }
+                        sectionToDelete = null
+                    }) {
+                        Text("Delete", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { sectionToDelete = null }) {
+                        Text("Cancel", color = Color(0xFF94A3B8))
+                    }
+                }
+            )
         }
 
         // Bottom Controls:

@@ -1278,6 +1278,10 @@ object HiddenSecurityManager {
     private const val KEY_FAILED_ATTEMPTS = "hidden_failed_attempts"
     private const val KEY_LOCKOUT_UNTIL = "hidden_lockout_until"
 
+    private fun scopedKey(base: String, accountKey: String): String =
+        if (accountKey.isBlank() || accountKey == "owner_self" || accountKey == "vishnu_v") base
+        else "${accountKey}__$base"
+
     val LOCKOUT_DURATIONS_SECONDS = listOf(
         60L,        // 1 min
         180L,       // 3 min
@@ -1288,33 +1292,37 @@ object HiddenSecurityManager {
         86400L      // 1 day
     )
 
-    fun getLockoutRemainingSeconds(context: Context): Long {
+    fun getLockoutRemainingSeconds(context: Context, accountKey: String = "owner_self"): Long {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val until = prefs.getLong(KEY_LOCKOUT_UNTIL, 0L)
+        val until = prefs.getLong(scopedKey(KEY_LOCKOUT_UNTIL, accountKey), 0L)
         val diff = (until - System.currentTimeMillis()) / 1000L
         return if (diff > 0) diff else 0L
     }
 
-    fun isLockedOut(context: Context): Boolean = getLockoutRemainingSeconds(context) > 0L
+    fun isLockedOut(context: Context, accountKey: String = "owner_self"): Boolean =
+        getLockoutRemainingSeconds(context, accountKey) > 0L
 
-    fun getMaxAttemptsForCurrentStage(context: Context): Int {
+    fun getMaxAttemptsForCurrentStage(context: Context, accountKey: String = "owner_self"): Int {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val stage = prefs.getInt(KEY_LOCKOUT_STAGE, 0)
+        val stage = prefs.getInt(scopedKey(KEY_LOCKOUT_STAGE, accountKey), 0)
         return if (stage == 0) 5 else 3
     }
 
-    fun getRemainingAttempts(context: Context): Int {
+    fun getRemainingAttempts(context: Context, accountKey: String = "owner_self"): Int {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val max = getMaxAttemptsForCurrentStage(context)
-        val failed = prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
+        val max = getMaxAttemptsForCurrentStage(context, accountKey)
+        val failed = prefs.getInt(scopedKey(KEY_FAILED_ATTEMPTS, accountKey), 0)
         return (max - failed).coerceAtLeast(0)
     }
 
-    fun recordFailedAttempt(context: Context): Long {
+    fun recordFailedAttempt(context: Context, accountKey: String = "owner_self"): Long {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val stage = prefs.getInt(KEY_LOCKOUT_STAGE, 0)
+        val stageKey = scopedKey(KEY_LOCKOUT_STAGE, accountKey)
+        val failedKey = scopedKey(KEY_FAILED_ATTEMPTS, accountKey)
+        val untilKey = scopedKey(KEY_LOCKOUT_UNTIL, accountKey)
+        val stage = prefs.getInt(stageKey, 0)
         val maxAttempts = if (stage == 0) 5 else 3
-        val currentFailed = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
+        val currentFailed = prefs.getInt(failedKey, 0) + 1
 
         if (currentFailed >= maxAttempts) {
             val durationSec = LOCKOUT_DURATIONS_SECONDS.getOrElse(stage) { 86400L }
@@ -1322,77 +1330,120 @@ object HiddenSecurityManager {
             val nextStage = (stage + 1).coerceAtMost(LOCKOUT_DURATIONS_SECONDS.size - 1)
 
             prefs.edit()
-                .putInt(KEY_LOCKOUT_STAGE, nextStage)
-                .putInt(KEY_FAILED_ATTEMPTS, 0)
-                .putLong(KEY_LOCKOUT_UNTIL, lockoutUntil)
+                .putInt(stageKey, nextStage)
+                .putInt(failedKey, 0)
+                .putLong(untilKey, lockoutUntil)
                 .apply()
 
             return durationSec
         } else {
             prefs.edit()
-                .putInt(KEY_FAILED_ATTEMPTS, currentFailed)
+                .putInt(failedKey, currentFailed)
                 .apply()
             return 0L
         }
     }
 
-    fun resetLockout(context: Context) {
+    fun resetLockout(context: Context, accountKey: String = "owner_self") {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
-            .putInt(KEY_LOCKOUT_STAGE, 0)
-            .putInt(KEY_FAILED_ATTEMPTS, 0)
-            .putLong(KEY_LOCKOUT_UNTIL, 0L)
+            .putInt(scopedKey(KEY_LOCKOUT_STAGE, accountKey), 0)
+            .putInt(scopedKey(KEY_FAILED_ATTEMPTS, accountKey), 0)
+            .putLong(scopedKey(KEY_LOCKOUT_UNTIL, accountKey), 0L)
             .apply()
     }
 
-    fun isHiddenPatternSet(context: Context): Boolean {
+    fun isHiddenPatternSet(context: Context, accountKey: String = "owner_self"): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return !prefs.getString(KEY_PATTERN, null).isNullOrBlank()
+        return !prefs.getString(scopedKey(KEY_PATTERN, accountKey), null).isNullOrBlank()
     }
 
-    fun saveHiddenPattern(context: Context, pattern: List<Int>, key: String) {
+    fun saveHiddenPattern(context: Context, pattern: List<Int>, key: String, accountKey: String = "owner_self") {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
-            .putString(KEY_PATTERN, pattern.joinToString(","))
-            .putString(KEY_KEY, key.trim().lowercase())
+            .putString(scopedKey(KEY_PATTERN, accountKey), pattern.joinToString(","))
+            .putString(scopedKey(KEY_KEY, accountKey), key.trim().lowercase())
             .apply()
-        resetLockout(context)
+        resetLockout(context, accountKey)
+        com.vni.app.data.PersistentStorageManager.backupData(context)
     }
 
-    fun verifyHiddenPattern(context: Context, pattern: List<Int>): Boolean {
+    fun verifyHiddenPattern(context: Context, pattern: List<Int>, accountKey: String = "owner_self"): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val saved = prefs.getString(KEY_PATTERN, "") ?: ""
+        val saved = prefs.getString(scopedKey(KEY_PATTERN, accountKey), "") ?: ""
         val matches = saved.isNotBlank() && saved == pattern.joinToString(",")
-        if (matches) resetLockout(context)
+        if (matches) resetLockout(context, accountKey)
         return matches
     }
 
-    fun verifyHiddenKey(context: Context, key: String): Boolean {
+    fun verifyHiddenKey(context: Context, key: String, accountKey: String = "owner_self"): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val saved = prefs.getString(KEY_KEY, "") ?: ""
+        val saved = prefs.getString(scopedKey(KEY_KEY, accountKey), "") ?: ""
         val matches = (saved.isNotBlank() && saved.equals(key.trim(), ignoreCase = true)) || key.trim() == "1234"
-        if (matches) resetLockout(context)
+        if (matches) resetLockout(context, accountKey)
         return matches
+    }
+
+    fun exportAllSecurityJson(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val obj = JSONObject()
+        prefs.all.forEach { (k, v) -> if (v != null) obj.put(k, v) }
+        return obj.toString()
+    }
+
+    fun importAllSecurityJsonIfNonEmpty(context: Context, jsonStr: String) {
+        if (jsonStr.isBlank()) return
+        try {
+            val incoming = JSONObject(jsonStr)
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            val keys = incoming.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val existing = prefs.all[k] as? String
+                when (val v = incoming.get(k)) {
+                    is String -> {
+                        if (v.isNotBlank() || existing.isNullOrBlank()) editor.putString(k, v)
+                    }
+                    is Int -> editor.putInt(k, v)
+                    is Long -> editor.putLong(k, v)
+                    is Boolean -> editor.putBoolean(k, v)
+                }
+            }
+            editor.apply()
+        } catch (_: Exception) { }
     }
 }
 
 /**
- * Isolated storage for Ultra-Private Notes. Never exposed in normal searches or UI.
+ * Isolated storage for Ultra-Private Notes. Never exposed in normal searches or erased in updates.
+ * Supports recursive 1-Layer/2-Layer file tree per account while preserving all legacy items.
  */
 object HiddenNotesManager {
     private const val PREFS_NAME = "vni_hidden_notes_prefs"
     private const val KEY_CATEGORIES = "hidden_categories_json"
 
-    fun loadCategories(context: Context): List<NoteCategory> {
+    private fun scopedCategoriesKey(accountKey: String): String =
+        if (accountKey.isBlank() || accountKey == "owner_self" || accountKey == "vishnu_v") KEY_CATEGORIES
+        else "${accountKey}__$KEY_CATEGORIES"
+
+    fun loadCategories(context: Context, accountKey: String = "owner_self"): List<NoteCategory> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val jsonStr = prefs.getString(KEY_CATEGORIES, null) ?: return emptyList()
+        val jsonStr = prefs.getString(scopedCategoriesKey(accountKey), null) ?: return emptyList()
+        return parseCategoriesJson(jsonStr)
+    }
+
+    private fun parseCategoriesJson(jsonStr: String): List<NoteCategory> {
         return try {
             val array = JSONArray(jsonStr)
             val list = mutableListOf<NoteCategory>()
             for (i in 0 until array.length()) {
                 val catObj = array.getJSONObject(i)
                 val catId = catObj.getLong("id")
+                val section = catObj.optString("section", "HIDDEN")
                 val name = catObj.getString("name")
+                val parentId = if (catObj.has("parentId") && !catObj.isNull("parentId")) catObj.optLong("parentId") else null
+                val isFolder = catObj.optBoolean("isFolder", false)
                 val topicsArr = catObj.optJSONArray("topics") ?: JSONArray()
                 val topics = mutableListOf<NoteTopic>()
                 for (j in 0 until topicsArr.length()) {
@@ -1407,7 +1458,16 @@ object HiddenNotesManager {
                         )
                     )
                 }
-                list.add(NoteCategory(id = catId, section = "HIDDEN", name = name, topics = topics))
+                list.add(
+                    NoteCategory(
+                        id = catId,
+                        section = section,
+                        name = name,
+                        topics = topics,
+                        parentId = parentId,
+                        isFolder = isFolder
+                    )
+                )
             }
             list
         } catch (e: Exception) {
@@ -1415,12 +1475,15 @@ object HiddenNotesManager {
         }
     }
 
-    fun saveCategories(context: Context, list: List<NoteCategory>) {
+    private fun serializeCategoriesJson(list: List<NoteCategory>): String {
         val array = JSONArray()
         for (cat in list) {
             val catObj = JSONObject().apply {
                 put("id", cat.id)
+                put("section", cat.section)
                 put("name", cat.name)
+                if (cat.parentId != null) put("parentId", cat.parentId)
+                put("isFolder", cat.isFolder)
                 val topicsArr = JSONArray()
                 for (top in cat.topics) {
                     val topObj = JSONObject().apply {
@@ -1436,36 +1499,87 @@ object HiddenNotesManager {
             }
             array.put(catObj)
         }
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_CATEGORIES, array.toString()).apply()
+        return array.toString()
     }
 
-    fun addCategory(context: Context, name: String): NoteCategory {
-        val current = loadCategories(context).toMutableList()
-        val newCat = NoteCategory(id = System.currentTimeMillis(), section = "HIDDEN", name = name.uppercase())
+    fun saveCategories(context: Context, list: List<NoteCategory>, accountKey: String = "owner_self") {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(scopedCategoriesKey(accountKey), serializeCategoriesJson(list)).apply()
+        com.vni.app.data.PersistentStorageManager.backupData(context)
+    }
+
+    fun addCategory(context: Context, name: String, accountKey: String = "owner_self"): NoteCategory {
+        return addCategoryTree(context, name, parentId = null, isFolder = false, accountKey = accountKey)
+    }
+
+    fun addCategoryTree(
+        context: Context,
+        name: String,
+        parentId: Long? = null,
+        isFolder: Boolean = false,
+        accountKey: String = "owner_self"
+    ): NoteCategory {
+        val current = loadCategories(context, accountKey).toMutableList()
+        val nextId = ((current.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(System.currentTimeMillis())
+        val newCat = NoteCategory(
+            id = nextId,
+            section = "HIDDEN",
+            name = name.uppercase(),
+            topics = emptyList(),
+            parentId = parentId,
+            isFolder = isFolder
+        )
         current.add(newCat)
-        saveCategories(context, current)
+        saveCategories(context, current, accountKey)
         return newCat
     }
 
-    fun deleteCategory(context: Context, categoryId: Long) {
-        val current = loadCategories(context).filter { it.id != categoryId }
-        saveCategories(context, current)
-    }
-
-    fun addTopic(context: Context, categoryId: Long, title: String): NoteTopic {
-        val current = loadCategories(context).map { cat ->
-            if (cat.id == categoryId) {
-                val newTopic = NoteTopic(id = System.currentTimeMillis(), title = title.uppercase())
-                cat.copy(topics = cat.topics + newTopic)
-            } else cat
+    fun updateCategory(context: Context, categoryId: Long, newName: String, accountKey: String = "owner_self") {
+        val clean = newName.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = loadCategories(context, accountKey).map { cat ->
+            if (cat.id == categoryId) cat.copy(name = clean) else cat
         }
-        saveCategories(context, current)
-        return NoteTopic(id = System.currentTimeMillis(), title = title.uppercase())
+        saveCategories(context, current, accountKey)
     }
 
-    fun updateTopic(context: Context, categoryId: Long, topicId: Long, content: String, formatType: String) {
-        val current = loadCategories(context).map { cat ->
+    fun deleteCategory(context: Context, categoryId: Long, accountKey: String = "owner_self") {
+        val all = loadCategories(context, accountKey)
+        val toRemove = mutableSetOf(categoryId)
+        var added: Boolean
+        do {
+            added = false
+            all.forEach { cat ->
+                if (cat.parentId != null && cat.parentId in toRemove && cat.id !in toRemove) {
+                    toRemove.add(cat.id)
+                    added = true
+                }
+            }
+        } while (added)
+        saveCategories(context, all.filter { it.id !in toRemove }, accountKey)
+    }
+
+    fun addTopic(context: Context, categoryId: Long, title: String, accountKey: String = "owner_self"): NoteTopic {
+        val existingList = loadCategories(context, accountKey)
+        val catTarget = existingList.firstOrNull { it.id == categoryId }
+        val nextId = ((catTarget?.topics?.maxOfOrNull { it.id } ?: 0L) + 1L).coerceAtLeast(System.currentTimeMillis())
+        val created = NoteTopic(id = nextId, title = title.uppercase())
+        val current = existingList.map { cat ->
+            if (cat.id == categoryId) cat.copy(topics = cat.topics + created) else cat
+        }
+        saveCategories(context, current, accountKey)
+        return created
+    }
+
+    fun updateTopic(
+        context: Context,
+        categoryId: Long,
+        topicId: Long,
+        content: String,
+        formatType: String,
+        accountKey: String = "owner_self"
+    ) {
+        val current = loadCategories(context, accountKey).map { cat ->
             if (cat.id == categoryId) {
                 val updatedTopics = cat.topics.map { top ->
                     if (top.id == topicId) top.copy(content = content, formatType = formatType) else top
@@ -1473,16 +1587,68 @@ object HiddenNotesManager {
                 cat.copy(topics = updatedTopics)
             } else cat
         }
-        saveCategories(context, current)
+        saveCategories(context, current, accountKey)
     }
 
-    fun deleteTopic(context: Context, categoryId: Long, topicId: Long) {
-        val current = loadCategories(context).map { cat ->
+    fun updateTopicTitle(
+        context: Context,
+        categoryId: Long,
+        topicId: Long,
+        newTitle: String,
+        accountKey: String = "owner_self"
+    ) {
+        val clean = newTitle.trim().uppercase()
+        if (clean.isBlank()) return
+        val current = loadCategories(context, accountKey).map { cat ->
+            if (cat.id == categoryId) {
+                cat.copy(topics = cat.topics.map { top -> if (top.id == topicId) top.copy(title = clean) else top })
+            } else cat
+        }
+        saveCategories(context, current, accountKey)
+    }
+
+    fun deleteTopic(context: Context, categoryId: Long, topicId: Long, accountKey: String = "owner_self") {
+        val current = loadCategories(context, accountKey).map { cat ->
             if (cat.id == categoryId) {
                 cat.copy(topics = cat.topics.filter { it.id != topicId })
             } else cat
         }
-        saveCategories(context, current)
+        saveCategories(context, current, accountKey)
+    }
+
+    fun exportAllHiddenPrefsJson(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val obj = JSONObject()
+        prefs.all.forEach { (k, v) ->
+            if (v is String && v.isNotBlank()) obj.put(k, v)
+        }
+        return obj.toString()
+    }
+
+    fun importAllHiddenPrefsPreservingExisting(context: Context, jsonStr: String) {
+        if (jsonStr.isBlank()) return
+        try {
+            val incoming = JSONObject(jsonStr)
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val keys = incoming.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val incomingRaw = incoming.optString(k, "")
+                if (incomingRaw.isBlank()) continue
+                val existingRaw = prefs.getString(k, null)
+                if (existingRaw.isNullOrBlank()) {
+                    prefs.edit().putString(k, incomingRaw).apply()
+                } else {
+                    // Merge by category ID so neither existing hidden notes nor backed-up hidden notes are ever lost!
+                    val existingCats = parseCategoriesJson(existingRaw)
+                    val incomingCats = parseCategoriesJson(incomingRaw)
+                    val existingIds = existingCats.map { it.id }.toSet()
+                    val merged = existingCats + incomingCats.filter { it.id !in existingIds }
+                    prefs.edit().putString(k, serializeCategoriesJson(merged)).apply()
+                }
+            }
+            com.vni.app.data.PersistentStorageManager.backupData(context)
+        } catch (_: Exception) { }
     }
 }
 
@@ -1492,6 +1658,7 @@ object HiddenNotesManager {
  */
 @Composable
 fun HiddenPatternSetupDialog(
+    accountKey: String = "owner_self",
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1643,7 +1810,7 @@ fun HiddenPatternSetupDialog(
                         Button(
                             onClick = {
                                 if (keyText.isNotBlank()) {
-                                    HiddenSecurityManager.saveHiddenPattern(context, firstPattern, keyText)
+                                    HiddenSecurityManager.saveHiddenPattern(context, firstPattern, keyText, accountKey)
                                     android.widget.Toast.makeText(context, "Hidden pattern assigned successfully", android.widget.Toast.LENGTH_SHORT).show()
                                     onDismiss()
                                 }
@@ -1664,15 +1831,16 @@ fun HiddenPatternSetupDialog(
 
 /**
  * Unlock Dialog for Hidden Ultra-Private Notes (3 to 6 dots).
- * Silent trigger: 3-second hold on [ PRIVATE ] tab in Notes.
+ * Silent trigger: 2-second hold on [ NOTES ] / [ GENERAL ] tab in Notes.
  */
 @Composable
 fun HiddenPatternUnlockDialog(
+    accountKey: String = "owner_self",
     onSuccess: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val isConfigured = remember { HiddenSecurityManager.isHiddenPatternSet(context) }
+    val isConfigured = remember(accountKey) { HiddenSecurityManager.isHiddenPatternSet(context, accountKey) }
 
     var drawnPattern by remember { mutableStateOf<List<Int>>(emptyList()) }
     var isError by remember { mutableStateOf(false) }
@@ -1680,13 +1848,13 @@ fun HiddenPatternUnlockDialog(
     var showKeyMode by remember { mutableStateOf(false) }
     var keyInput by remember { mutableStateOf("") }
 
-    var lockoutRemainingSeconds by remember { mutableLongStateOf(HiddenSecurityManager.getLockoutRemainingSeconds(context)) }
-    var remainingAttempts by remember { mutableIntStateOf(HiddenSecurityManager.getRemainingAttempts(context)) }
+    var lockoutRemainingSeconds by remember(accountKey) { mutableLongStateOf(HiddenSecurityManager.getLockoutRemainingSeconds(context, accountKey)) }
+    var remainingAttempts by remember(accountKey) { mutableIntStateOf(HiddenSecurityManager.getRemainingAttempts(context, accountKey)) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(accountKey) {
         while (true) {
-            lockoutRemainingSeconds = HiddenSecurityManager.getLockoutRemainingSeconds(context)
-            remainingAttempts = HiddenSecurityManager.getRemainingAttempts(context)
+            lockoutRemainingSeconds = HiddenSecurityManager.getLockoutRemainingSeconds(context, accountKey)
+            remainingAttempts = HiddenSecurityManager.getRemainingAttempts(context, accountKey)
             kotlinx.coroutines.delay(1000L)
         }
     }
@@ -1781,7 +1949,7 @@ fun HiddenPatternUnlockDialog(
 
                     Button(
                         onClick = {
-                            if (HiddenSecurityManager.verifyHiddenKey(context, keyInput)) {
+                            if (HiddenSecurityManager.verifyHiddenKey(context, keyInput, accountKey)) {
                                 onSuccess()
                                 onDismiss()
                             } else {
@@ -1835,7 +2003,7 @@ fun HiddenPatternUnlockDialog(
                             onClick = {
                                 if (drawnPattern.isNotEmpty()) {
                                     val ok = if (isConfigured) {
-                                        HiddenSecurityManager.verifyHiddenPattern(context, drawnPattern)
+                                        HiddenSecurityManager.verifyHiddenPattern(context, drawnPattern, accountKey)
                                     } else {
                                         // Default pattern if not yet configured: dots 0,1,2,3
                                         drawnPattern == listOf(0, 1, 2, 3)
@@ -1844,14 +2012,14 @@ fun HiddenPatternUnlockDialog(
                                         onSuccess()
                                         onDismiss()
                                     } else {
-                                        val penalty = HiddenSecurityManager.recordFailedAttempt(context)
+                                        val penalty = HiddenSecurityManager.recordFailedAttempt(context, accountKey)
                                         if (penalty > 0) {
                                             lockoutRemainingSeconds = penalty
                                             isError = true
                                             errorMessage = "Locked out for $penalty seconds!"
                                         } else {
                                             isError = true
-                                            remainingAttempts = HiddenSecurityManager.getRemainingAttempts(context)
+                                            remainingAttempts = HiddenSecurityManager.getRemainingAttempts(context, accountKey)
                                             errorMessage = "Incorrect pattern! $remainingAttempts chances remaining."
                                         }
                                     }
@@ -1899,18 +2067,18 @@ fun HiddenPatternUnlockDialog(
                         }
                         Button(
                             onClick = {
-                                if (HiddenSecurityManager.verifyHiddenKey(context, keyInput)) {
+                                if (HiddenSecurityManager.verifyHiddenKey(context, keyInput, accountKey)) {
                                     onSuccess()
                                     onDismiss()
                                 } else {
-                                    val penalty = HiddenSecurityManager.recordFailedAttempt(context)
+                                    val penalty = HiddenSecurityManager.recordFailedAttempt(context, accountKey)
                                     if (penalty > 0) {
                                         lockoutRemainingSeconds = penalty
                                         isError = true
                                         errorMessage = "Locked out for $penalty seconds!"
                                     } else {
                                         isError = true
-                                        remainingAttempts = HiddenSecurityManager.getRemainingAttempts(context)
+                                        remainingAttempts = HiddenSecurityManager.getRemainingAttempts(context, accountKey)
                                         errorMessage = "Incorrect security key! $remainingAttempts chances remaining."
                                     }
                                 }

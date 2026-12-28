@@ -87,7 +87,7 @@ import kotlin.math.roundToInt
 @Composable
 fun MoneyScreen(
     moneyHistory: List<HistoryItem> = emptyList(),
-    moneyCategories: List<String> = listOf("ALL", "NORMAL"),
+    moneyCategories: List<String> = listOf("NORMAL"),
     motiveHeadings: List<MotiveHeading> = emptyList(),
     notificationsEnabled: Boolean = true,
     onToggleNotifications: () -> Unit = {},
@@ -102,7 +102,17 @@ fun MoneyScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    var activeCategory by remember { mutableStateOf("ALL") }
+    val visibleCategories = remember(moneyCategories) {
+        moneyCategories.filter { !it.equals("ALL", ignoreCase = true) }.ifEmpty { listOf("NORMAL") }
+    }
+    var activeCategory by remember {
+        mutableStateOf(visibleCategories.firstOrNull() ?: "NORMAL")
+    }
+    LaunchedEffect(visibleCategories) {
+        if (visibleCategories.none { it.equals(activeCategory, ignoreCase = true) }) {
+            activeCategory = visibleCategories.firstOrNull() ?: "NORMAL"
+        }
+    }
     val countPrefs = remember(context) { context.getSharedPreferences("vni_money_count_cats", android.content.Context.MODE_PRIVATE) }
     var countCategories by remember { mutableStateOf(countPrefs.getStringSet("count_set", emptySet()) ?: emptySet()) }
     val shortSavePrefs = remember(context) { context.getSharedPreferences("vni_money_short_save_cats", android.content.Context.MODE_PRIVATE) }
@@ -124,25 +134,26 @@ fun MoneyScreen(
     // Selected period index (0 = Current week/month, 1 = Previous, etc.)
     var selectedPeriodOffset by remember { mutableIntStateOf(0) }
 
-    // History filter inside the Left History Card
-    var historyFilterCategory by remember { mutableStateOf("All") }
+    // History filter inside the Left History Card (Requirement 11: no "ALL" section)
+    var historyFilterCategory by remember(visibleCategories) {
+        mutableStateOf(visibleCategories.firstOrNull() ?: "NORMAL")
+    }
+    LaunchedEffect(activeCategory) {
+        historyFilterCategory = activeCategory
+    }
     var historyDropdownExpanded by remember { mutableStateOf(false) }
 
     // Trigger quick transaction dialog from slider
-    var pendingTransactionType by remember { mutableStateOf<Boolean?>(null) } // true = Expense (-), false = Income (+)
+    var pendingTransactionType by remember { mutableStateOf<Boolean?>(null) } // true = minus/expense, false = plus/income
 
     val nowCal = remember { Calendar.getInstance() }
     val currentYear = nowCal.get(Calendar.YEAR)
     val currentMonth = nowCal.get(Calendar.MONTH)
     val currentWeekOfYear = nowCal.get(Calendar.WEEK_OF_YEAR)
 
-    // Filter transactions strictly by active category (Requirement 3a: items in count category are NOT displayed in ALL)
-    val categoryFilteredHistory = remember(activeCategory, moneyHistory, countCategories) {
-        if (activeCategory.equals("ALL", ignoreCase = true)) {
-            moneyHistory.filter { !countCategories.contains(it.category.uppercase()) }
-        } else {
-            moneyHistory.filter { it.category.equals(activeCategory, ignoreCase = true) }
-        }
+    // Filter transactions strictly by active category
+    val categoryFilteredHistory = remember(activeCategory, moneyHistory) {
+        moneyHistory.filter { it.category.equals(activeCategory, ignoreCase = true) }
     }
 
     // Current calendar week of month & dynamic weeks / months list (Requirement 5)
@@ -301,7 +312,7 @@ fun MoneyScreen(
                     )
                 }
 
-                moneyCategories.forEach { cat ->
+                visibleCategories.forEach { cat ->
                     val isSel = cat.equals(activeCategory, ignoreCase = true)
                     Box(
                         modifier = Modifier
@@ -321,8 +332,7 @@ fun MoneyScreen(
                                 detectTapGestures(
                                     onTap = { activeCategory = cat },
                                     onLongPress = {
-                                        // 1-sec hold prompts confirmation to delete custom category
-                                        if (!cat.equals("ALL", ignoreCase = true) && !cat.equals("NORMAL", ignoreCase = true)) {
+                                        if (!cat.equals("NORMAL", ignoreCase = true)) {
                                             categoryToDelete = cat
                                         } else {
                                             Toast.makeText(context, "System category '$cat' cannot be deleted", Toast.LENGTH_SHORT).show()
@@ -355,12 +365,12 @@ fun MoneyScreen(
                     )
             )
 
-            // ── Top Row: INCOME & EXPENSE Cards (Image 2) ──
+            // ── Top Row: INCOME & EXPENSE (or COUNT + & COUNT -) Cards ──
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Income Card
+                // Plus / Income Card
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -385,14 +395,14 @@ fun MoneyScreen(
                             Icon(Icons.Outlined.ArrowUpward, null, tint = Color(0xFF34D399), modifier = Modifier.size(20.dp))
                         }
                         Column {
-                            Text(if (isCurrentCatCountOnly) "COUNT +" else "INCOME", color = Color(0xFF94A3B8), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Text(if (isCurrentCatCountOnly) "ADD (+)" else "INCOME", color = Color(0xFF94A3B8), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(2.dp))
                             Text("$currencyPrefix$periodIncome", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
                         }
                     }
                 }
 
-                // Expense Card
+                // Minus / Expense Card
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -417,7 +427,7 @@ fun MoneyScreen(
                             Icon(Icons.Outlined.ArrowDownward, null, tint = Color(0xFFF87171), modifier = Modifier.size(20.dp))
                         }
                         Column {
-                            Text(if (isCurrentCatCountOnly) "COUNT -" else "EXPENSE", color = Color(0xFF94A3B8), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Text(if (isCurrentCatCountOnly) "SUBTRACT (-)" else "EXPENSE", color = Color(0xFF94A3B8), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(2.dp))
                             Text("$currencyPrefix$periodExpense", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
                         }
@@ -454,7 +464,7 @@ fun MoneyScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left: [-] Minus (Expense trigger)
+                    // Left: [-] Minus (Expense / Subtract trigger)
                     Box(
                         modifier = Modifier
                             .size(46.dp)
@@ -467,7 +477,7 @@ fun MoneyScreen(
                         Icon(Icons.Default.Remove, null, tint = Color(0xFFF87171), modifier = Modifier.size(22.dp))
                     }
 
-                    // Center: Floating net pill [ ₹ -5 ]
+                    // Center: Floating net pill
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(animatedJoystickX.roundToInt(), 0) }
@@ -475,9 +485,9 @@ fun MoneyScreen(
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
                                         if (joystickOffset < -50f) {
-                                            pendingTransactionType = true // Expense
+                                            pendingTransactionType = true
                                         } else if (joystickOffset > 50f) {
-                                            pendingTransactionType = false // Income
+                                            pendingTransactionType = false
                                         }
                                         joystickOffset = 0f
                                     },
@@ -504,7 +514,7 @@ fun MoneyScreen(
                         )
                     }
 
-                    // Right: [+] Plus (Income trigger)
+                    // Right: [+] Plus (Income / Add trigger)
                     Box(
                         modifier = Modifier
                             .size(46.dp)
@@ -570,11 +580,12 @@ fun MoneyScreen(
                                     expanded = historyDropdownExpanded,
                                     onDismissRequest = { historyDropdownExpanded = false }
                                 ) {
-                                    moneyCategories.forEach { c ->
+                                    visibleCategories.forEach { c ->
                                         DropdownMenuItem(
                                             text = { Text(c) },
                                             onClick = {
                                                 historyFilterCategory = c
+                                                activeCategory = c
                                                 historyDropdownExpanded = false
                                             }
                                         )
@@ -586,8 +597,7 @@ fun MoneyScreen(
                         Spacer(Modifier.height(8.dp))
 
                         val filteredHist = remember(historyFilterCategory, periodTransactions, isCurrentCatCountOnly, isCurrentCatShortSave, selectedPeriodOffset, periodMode) {
-                            val base = if (historyFilterCategory.equals("All", ignoreCase = true)) periodTransactions
-                            else periodTransactions.filter { it.category.equals(historyFilterCategory, ignoreCase = true) }
+                            val base = periodTransactions.filter { it.category.equals(activeCategory, ignoreCase = true) }
 
                             if (isCurrentCatCountOnly && isCurrentCatShortSave) {
                                 if (periodMode == "Week" && selectedPeriodOffset > 0) {
@@ -819,7 +829,12 @@ fun MoneyScreen(
                                 .background(Color(0xFFA855F7))
                         )
                         Text(
-                            text = if (periodMode == "Week") "WEEKLY MONEY FLOW" else "MONTHLY MONEY FLOW",
+                            text = when {
+                                isCurrentCatCountOnly && periodMode == "Week" -> "WEEKLY COUNT FLOW"
+                                isCurrentCatCountOnly -> "MONTHLY COUNT FLOW"
+                                periodMode == "Week" -> "WEEKLY MONEY FLOW"
+                                else -> "MONTHLY MONEY FLOW"
+                            },
                             color = Color.White,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -968,13 +983,21 @@ fun MoneyScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = if (isExpense) "Add Expense (-)" else "Add Income (+)",
+                            text = if (isCurrentCatCountOnly) {
+                                if (isExpense) "Subtract Count (-)" else "Add Count (+)"
+                            } else {
+                                if (isExpense) "Add Expense (-)" else "Add Income (+)"
+                            },
                             color = Color.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
 
-                        Text("Amount (₹):", color = Color(0xFFA78BFA), fontSize = 11.5.sp)
+                        Text(
+                            text = if (isCurrentCatCountOnly) "Count Value:" else "Amount (₹):",
+                            color = Color(0xFFA78BFA),
+                            fontSize = 11.5.sp
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -995,11 +1018,11 @@ fun MoneyScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             if (amountText.isEmpty()) {
-                                Text("e.g. 50, 100", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Text(if (isCurrentCatCountOnly) "e.g. 1, 5, 10" else "e.g. 50, 100", color = Color(0xFF64748B), fontSize = 12.sp)
                             }
                         }
 
-                        Text("Title / Purpose:", color = Color(0xFFA78BFA), fontSize = 11.5.sp)
+                        Text(if (isCurrentCatCountOnly) "Label / Note:" else "Title / Purpose:", color = Color(0xFFA78BFA), fontSize = 11.5.sp)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1019,7 +1042,7 @@ fun MoneyScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             if (purposeText.isEmpty()) {
-                                Text("e.g. banana, coffee", color = Color(0xFF64748B), fontSize = 12.sp)
+                                Text(if (isCurrentCatCountOnly) "e.g. reps, pages" else "e.g. banana, coffee", color = Color(0xFF64748B), fontSize = 12.sp)
                             }
                         }
 
@@ -1035,10 +1058,21 @@ fun MoneyScreen(
                                 onClick = {
                                     val amt = amountText.toIntOrNull() ?: 0
                                     if (amt > 0) {
-                                        val title = purposeText.trim().ifEmpty { if (isExpense) "Spent" else "Income" }
+                                        val title = purposeText.trim().ifEmpty {
+                                            if (isCurrentCatCountOnly) {
+                                                if (isExpense) "Subtracted" else "Added"
+                                            } else {
+                                                if (isExpense) "Spent" else "Income"
+                                            }
+                                        }
                                         onAddTransaction(amt, title, isExpense, activeCategory)
                                         pendingTransactionType = null
-                                        Toast.makeText(context, "${if (isExpense) "Expense" else "Income"} recorded", Toast.LENGTH_SHORT).show()
+                                        val toastLabel = if (isCurrentCatCountOnly) {
+                                            if (isExpense) "Subtracted" else "Added"
+                                        } else {
+                                            if (isExpense) "Expense" else "Income"
+                                        }
+                                        Toast.makeText(context, "$toastLabel recorded", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(

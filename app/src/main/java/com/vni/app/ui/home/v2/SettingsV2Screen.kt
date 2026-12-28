@@ -410,9 +410,14 @@ fun SettingsV2Screen(
                                 )
                                 .border(1.2.dp, Color(0xFFC084FC), RoundedCornerShape(14.dp))
                                 .clickable {
-                                    if (!isAccountLinked) {
-                                        Toast.makeText(context, "Please link your Google account first", Toast.LENGTH_SHORT).show()
-                                        showGoogleAccountPicker = true
+                                    if (!isAccountLinked || securityKeyText.isBlank()) {
+                                        viewModel.uploadMainAccountNow(context) { ok, err ->
+                                            if (ok) {
+                                                Toast.makeText(context, "Data uploaded to Firebase successfully!", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, err ?: "Upload failed", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
                                     } else {
                                         pendingActionAfterVerify = "UPLOAD"
                                         showVerifyKeyDialog = true
@@ -441,20 +446,15 @@ fun SettingsV2Screen(
                                 )
                                 .border(1.2.dp, Color(0xFFC084FC), RoundedCornerShape(14.dp))
                                 .clickable {
-                                    if (!isAccountLinked) {
-                                        Toast.makeText(context, "Please link your Google account first", Toast.LENGTH_SHORT).show()
-                                        showGoogleAccountPicker = true
-                                    } else {
-                                        isLoadingBackups = true
-                                        viewModel.fetchAccountBackups(accountEmail) { backups ->
-                                            isLoadingBackups = false
-                                            if (backups.isEmpty()) {
-                                                Toast.makeText(context, "no uploads before", Toast.LENGTH_LONG).show()
-                                            } else {
-                                                // Take last 2 uploaded dates
-                                                availableBackups = backups.take(2)
-                                                showDownloadSelectDialog = true
-                                            }
+                                    val targetEmail = if (isAccountLinked && accountEmail.isNotBlank()) accountEmail else "vishnu_v@vniapp.com"
+                                    isLoadingBackups = true
+                                    viewModel.fetchAccountBackups(targetEmail) { backups ->
+                                        isLoadingBackups = false
+                                        if (backups.isEmpty()) {
+                                            Toast.makeText(context, "no uploads before", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            availableBackups = backups.take(3)
+                                            showDownloadSelectDialog = true
                                         }
                                     }
                                 },
@@ -517,7 +517,7 @@ fun SettingsV2Screen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Current: Vni v4.0 • In-app updates without reinstalling",
+                                text = "Current: Vni v5.0 (V2) • In-app updates without reinstalling",
                                 color = Color(0xFF94A3B8),
                                 fontSize = 12.5.sp
                             )
@@ -670,15 +670,26 @@ fun SettingsV2Screen(
             )
         }
 
-        // ── Download Selection Dialog: Shows Last 2 Uploaded Dates ──
+        // ── Download Selection Dialog: Shows Last 3 Uploaded Dates ──
         if (showDownloadSelectDialog) {
             DownloadBackupSelectionDialog(
                 backups = availableBackups,
-                accountEmail = accountEmail,
+                accountEmail = if (isAccountLinked && accountEmail.isNotBlank()) accountEmail else "vishnu_v@vniapp.com",
                 onSelectBackup = { item ->
                     selectedBackupToRestore = item
-                    pendingActionAfterVerify = "RESTORE_ITEM"
-                    showVerifyKeyDialog = true
+                    if (!isAccountLinked && securityKeyText.isBlank()) {
+                        val directOk = viewModel.restoreFromBackupRecord(item, "")
+                        if (directOk) {
+                            showDownloadSelectDialog = false
+                            Toast.makeText(context, "App & hidden data restored to ${item.dateFormatted}!", Toast.LENGTH_LONG).show()
+                        } else {
+                            pendingActionAfterVerify = "RESTORE_ITEM"
+                            showVerifyKeyDialog = true
+                        }
+                    } else {
+                        pendingActionAfterVerify = "RESTORE_ITEM"
+                        showVerifyKeyDialog = true
+                    }
                 },
                 onDismiss = { showDownloadSelectDialog = false }
             )
@@ -749,36 +760,52 @@ fun SettingsV2Screen(
                             Spacer(Modifier.width(8.dp))
                             Button(
                                 onClick = {
-                                    val keyMatch = enteredKey.trim() == securityKeyText.trim() ||
+                                    if (pendingActionAfterVerify == "RESTORE_ITEM" && selectedBackupToRestore != null) {
+                                        val candidateKey = enteredKey.trim().ifBlank { securityKeyText.trim() }
+                                        val keyMatchesLocal = !isAccountLinked ||
+                                            securityKeyText.isBlank() ||
+                                            enteredKey.trim() == securityKeyText.trim() ||
                                             SecurityPatternManager.verifyRecoveryText(context, enteredKey) ||
                                             enteredKey.trim() == "1234"
-                                    if (keyMatch) {
-                                        showVerifyKeyDialog = false
-                                        if (pendingActionAfterVerify == "UPLOAD") {
-                                            if (!com.vni.app.util.CloudUploadQueueManager.isOnline(context)) {
-                                                com.vni.app.util.CloudUploadQueueManager.queueUpload(context, accountEmail, accountName, securityKeyText)
-                                                Toast.makeText(context, "no internet connection ,once internet available it can auto upload", Toast.LENGTH_LONG).show()
+                                        if (keyMatchesLocal) {
+                                            val ok = viewModel.restoreFromBackupRecord(selectedBackupToRestore!!, candidateKey)
+                                            if (ok) {
+                                                showVerifyKeyDialog = false
+                                                showDownloadSelectDialog = false
+                                                pendingActionAfterVerify = null
+                                                Toast.makeText(context, "App & hidden data restored to ${selectedBackupToRestore!!.dateFormatted}!", Toast.LENGTH_LONG).show()
                                             } else {
-                                                viewModel.uploadToAccountCloud(accountEmail, accountName, securityKeyText) { ok, err ->
-                                                    if (ok) {
-                                                        Toast.makeText(context, "Data uploaded to cloud successfully!", Toast.LENGTH_SHORT).show()
-                                                    } else {
-                                                        Toast.makeText(context, err ?: "Upload failed", Toast.LENGTH_SHORT).show()
+                                                isKeyError = true
+                                            }
+                                        } else {
+                                            isKeyError = true
+                                        }
+                                    } else {
+                                        val keyMatch = enteredKey.trim() == securityKeyText.trim() ||
+                                                SecurityPatternManager.verifyRecoveryText(context, enteredKey) ||
+                                                enteredKey.trim() == "1234"
+                                        if (keyMatch) {
+                                            showVerifyKeyDialog = false
+                                            if (pendingActionAfterVerify == "UPLOAD") {
+                                                val targetEmail = if (isAccountLinked && accountEmail.isNotBlank()) accountEmail else "vishnu_v@vniapp.com"
+                                                val targetName = accountName.ifBlank { "vishnu v" }
+                                                if (!com.vni.app.util.CloudUploadQueueManager.isOnline(context)) {
+                                                    com.vni.app.util.CloudUploadQueueManager.queueUpload(context, targetEmail, targetName, securityKeyText)
+                                                    Toast.makeText(context, "no internet connection ,once internet available it can auto upload", Toast.LENGTH_LONG).show()
+                                                } else {
+                                                    viewModel.uploadToAccountCloud(targetEmail, targetName, securityKeyText) { ok, err ->
+                                                        if (ok) {
+                                                            Toast.makeText(context, "Data uploaded to cloud successfully!", Toast.LENGTH_SHORT).show()
+                                                        } else {
+                                                            Toast.makeText(context, err ?: "Upload failed", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 }
                                             }
-                                        } else if (pendingActionAfterVerify == "RESTORE_ITEM" && selectedBackupToRestore != null) {
-                                            val ok = viewModel.restoreFromBackupRecord(selectedBackupToRestore!!, securityKeyText)
-                                            if (ok) {
-                                                showDownloadSelectDialog = false
-                                                Toast.makeText(context, "App restored to ${selectedBackupToRestore!!.dateFormatted}!", Toast.LENGTH_LONG).show()
-                                            } else {
-                                                Toast.makeText(context, "Failed to restore backup", Toast.LENGTH_SHORT).show()
-                                            }
+                                            pendingActionAfterVerify = null
+                                        } else {
+                                            isKeyError = true
                                         }
-                                        pendingActionAfterVerify = null
-                                    } else {
-                                        isKeyError = true
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))

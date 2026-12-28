@@ -92,6 +92,9 @@ fun PlanV2Screen(
     onAddTask: (categoryName: String, taskName: String, defaultMinutes: Int) -> Unit,
     onAssignTaskToDate: (dateKey: String, taskId: Long, taskName: String, durationMinutes: Int) -> Unit,
     onRemoveAssignedTask: (assignedTaskId: Long) -> Unit,
+    onUpdateTask: (taskId: Long, newName: String, newCategory: String, newDefaultMins: Int) -> Unit = { _, _, _, _ -> },
+    onDeleteTask: (Long) -> Unit = {},
+    onUpdateAssignedDuration: (assignedTaskId: Long, newMinutes: Int) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -129,7 +132,7 @@ fun PlanV2Screen(
         list
     }
 
-    // Default selected date: today (or tomorrow if user prefers)
+    // Default selected date: today
     var selectedDateKey by remember { mutableStateOf(todayKey) }
     val selectedDayItem = remember(selectedDateKey, daysList) {
         daysList.find { it.dateKey == selectedDateKey } ?: daysList.firstOrNull { it.isToday } ?: daysList[2]
@@ -140,9 +143,12 @@ fun PlanV2Screen(
     var selectedTaskToAssign by remember { mutableStateOf<PlanV2Task?>(null) }
     var showTimeSelectorDialog by remember { mutableStateOf(false) }
 
-    // Dialogs on Page 1 (Add category / Add task)
+    // Dialogs & task management (Requirement 12)
     var showAddCategoryDialog by remember { mutableStateOf(false) }
     var showAddTaskDialog by remember { mutableStateOf(false) }
+    var addTaskDefaultCategory by remember { mutableStateOf<String?>(null) }
+    var declaredTaskToManage by remember { mutableStateOf<PlanV2Task?>(null) }
+    var assignedTaskToManage by remember { mutableStateOf<DailyAssignedPlanTask?>(null) }
 
     Box(
         modifier = modifier
@@ -197,6 +203,7 @@ fun PlanV2Screen(
                         isPastDate = isPastDate,
                         assignedTasksForDay = dailyAssignedTasks.filter { it.dateKey == selectedDateKey },
                         onRemoveAssignedTask = onRemoveAssignedTask,
+                        onHoldAssignedTask = { assigned -> assignedTaskToManage = assigned },
                         categories = planCategories,
                         tasks = planTasks,
                         selectedTask = selectedTaskToAssign,
@@ -206,6 +213,11 @@ fun PlanV2Screen(
                             } else {
                                 Toast.makeText(context, "Past dates cannot be modified", Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        onHoldDeclaredTask = { task -> declaredTaskToManage = task },
+                        onQuickAddTask = { activeCat ->
+                            addTaskDefaultCategory = activeCat
+                            showAddTaskDialog = true
                         },
                         onOpenTimeSelector = {
                             if (selectedTaskToAssign != null && !isPastDate) {
@@ -221,7 +233,11 @@ fun PlanV2Screen(
                         categories = planCategories,
                         tasks = planTasks,
                         onAddCategoryClick = { showAddCategoryDialog = true },
-                        onAddTaskClick = { showAddTaskDialog = true }
+                        onAddTaskClick = {
+                            addTaskDefaultCategory = null
+                            showAddTaskDialog = true
+                        },
+                        onHoldTask = { task -> declaredTaskToManage = task }
                     )
                 }
             }
@@ -268,6 +284,102 @@ fun PlanV2Screen(
             )
         }
 
+        // ── Edit / Remove Assigned Task for Date (1s hold on Page 0 assigned task) ──
+        assignedTaskToManage?.let { assigned ->
+            PlanTimeSelectorDialog(
+                taskName = assigned.taskName,
+                initialMinutes = assigned.durationMinutes,
+                onDismiss = { assignedTaskToManage = null },
+                onConfirm = { newMins ->
+                    onUpdateAssignedDuration(assigned.id, newMins)
+                    assignedTaskToManage = null
+                    Toast.makeText(context, "Updated time to $newMins min", Toast.LENGTH_SHORT).show()
+                },
+                onDeleteAssigned = {
+                    onRemoveAssignedTask(assigned.id)
+                    assignedTaskToManage = null
+                    Toast.makeText(context, "Removed \"${assigned.taskName}\"", Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+
+        // ── Hold Declared Plan Task Dialog (Edit / Delete) ──
+        declaredTaskToManage?.let { targetTask ->
+            var editName by remember(targetTask.id) { mutableStateOf(targetTask.name) }
+            var editCategory by remember(targetTask.id) { mutableStateOf(targetTask.categoryName) }
+            AlertDialog(
+                onDismissRequest = { declaredTaskToManage = null },
+                containerColor = Color(0xFF14082D),
+                title = { Text("Manage Plan Task", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            planCategories.forEach { cat ->
+                                val isSel = cat.name.equals(editCategory, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSel) Color(0xFFA855F7) else Color(0xFF1E0D3D))
+                                        .clickable { editCategory = cat.name }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(cat.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0A0418))
+                                .border(1.dp, Color(0xFF7C3AED), RoundedCornerShape(10.dp))
+                                .padding(12.dp)
+                        ) {
+                            BasicTextField(
+                                value = editName,
+                                onValueChange = { editName = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = Color.White, fontSize = 14.5.sp),
+                                cursorBrush = SolidColor(Color(0xFFA855F7)),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val clean = editName.trim()
+                        if (clean.isNotEmpty()) {
+                            onUpdateTask(targetTask.id, clean, editCategory, targetTask.defaultMinutes)
+                        }
+                        declaredTaskToManage = null
+                    }) {
+                        Text("Save", color = Color(0xFFC084FC), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            onDeleteTask(targetTask.id)
+                            if (selectedTaskToAssign?.id == targetTask.id) selectedTaskToAssign = null
+                            declaredTaskToManage = null
+                            Toast.makeText(context, "Deleted \"${targetTask.name}\"", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text("Delete", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = { declaredTaskToManage = null }) {
+                            Text("Cancel", color = Color(0xFF94A3B8))
+                        }
+                    }
+                }
+            )
+        }
+
         // ── Add Category Dialog (Page 1) ──
         if (showAddCategoryDialog) {
             AddSimpleInputDialog(
@@ -281,10 +393,10 @@ fun PlanV2Screen(
             )
         }
 
-        // ── Add Task Dialog (Page 1 - Bottom +New) ──
+        // ── Add Task Dialog (Page 0 corner + OR Page 1 bottom +New) ──
         if (showAddTaskDialog) {
-            val defaultCategory = planCategories.firstOrNull()?.name ?: "Primary"
-            var chosenCat by remember { mutableStateOf(defaultCategory) }
+            val defaultCategory = addTaskDefaultCategory ?: planCategories.firstOrNull()?.name ?: "Primary"
+            var chosenCat by remember(addTaskDefaultCategory) { mutableStateOf(defaultCategory) }
 
             AddSimpleInputDialog(
                 title = "New Plan Task",
@@ -339,10 +451,13 @@ private fun DailyAssignmentPage(
     isPastDate: Boolean,
     assignedTasksForDay: List<DailyAssignedPlanTask>,
     onRemoveAssignedTask: (Long) -> Unit,
+    onHoldAssignedTask: (DailyAssignedPlanTask) -> Unit = {},
     categories: List<PlanV2Category>,
     tasks: List<PlanV2Task>,
     selectedTask: PlanV2Task?,
     onSelectTask: (PlanV2Task) -> Unit,
+    onHoldDeclaredTask: (PlanV2Task) -> Unit = {},
+    onQuickAddTask: (String) -> Unit = {},
     onOpenTimeSelector: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -475,8 +590,7 @@ private fun DailyAssignmentPage(
                                     task = assigned,
                                     isPastDate = isPastDate,
                                     onHoldToRemove = {
-                                        onRemoveAssignedTask(assigned.id)
-                                        Toast.makeText(context, "Removed \"${assigned.taskName}\"", Toast.LENGTH_SHORT).show()
+                                        onHoldAssignedTask(assigned)
                                     }
                                 )
                             }
@@ -561,41 +675,64 @@ private fun DailyAssignmentPage(
                     }
                 }
 
-                // Category Tabs (Primary, Secondary, General / Eventually)
+                // Category Tabs (Primary, Secondary, Eventually...) + corner [+] button (Requirement 12)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    categories.forEach { cat ->
-                        val isCatActive = cat.name.equals(activeCategoryName, ignoreCase = true)
-                        Column(
-                            modifier = Modifier
-                                .clickable { activeCategoryName = cat.name }
-                                .padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = cat.name,
-                                color = if (isCatActive) Color.White else Color(0xFF94A3B8),
-                                fontSize = 13.sp,
-                                fontWeight = if (isCatActive) FontWeight.Bold else FontWeight.Medium
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            if (isCatActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(36.dp)
-                                        .height(2.5.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color(0xFFA855F7))
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        categories.forEach { cat ->
+                            val isCatActive = cat.name.equals(activeCategoryName, ignoreCase = true)
+                            Column(
+                                modifier = Modifier
+                                    .clickable { activeCategoryName = cat.name }
+                                    .padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = cat.name,
+                                    color = if (isCatActive) Color.White else Color(0xFF94A3B8),
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isCatActive) FontWeight.Bold else FontWeight.Medium
                                 )
-                            } else {
-                                Spacer(Modifier.height(2.5.dp))
+                                Spacer(Modifier.height(4.dp))
+                                if (isCatActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(36.dp)
+                                            .height(2.5.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color(0xFFA855F7))
+                                    )
+                                } else {
+                                    Spacer(Modifier.height(2.5.dp))
+                                }
                             }
                         }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF281251))
+                            .border(1.2.dp, Color(0xFFA855F7), CircleShape)
+                            .clickable { onQuickAddTask(activeCategoryName) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Quick Add Plan Task",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
 
@@ -613,14 +750,14 @@ private fun DailyAssignmentPage(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No declared tasks in $activeCategoryName. Swipe left to add tasks",
+                            text = "No tasks in $activeCategoryName. Tap + above to add a task",
                             color = Color(0xFF64748B),
                             fontSize = 11.5.sp,
                             textAlign = TextAlign.Center
                         )
                     }
                 } else {
-                    // Task Pills in Flow / Wrapped layout
+                    // Task Pills in Flow / Wrapped layout (Tap to select, Hold to edit/delete)
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -632,6 +769,7 @@ private fun DailyAssignmentPage(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 rowTasks.forEach { taskItem ->
+                                    val curTask by rememberUpdatedState(taskItem)
                                     val isSelected = (selectedTask?.id == taskItem.id)
                                     Box(
                                         modifier = Modifier
@@ -648,7 +786,12 @@ private fun DailyAssignmentPage(
                                                 if (isSelected) Modifier.shadow(elevation = 10.dp, shape = RoundedCornerShape(12.dp), spotColor = Color(0xFFA855F7))
                                                 else Modifier
                                             )
-                                            .clickable { onSelectTask(taskItem) },
+                                            .pointerInput(taskItem.id) {
+                                                detectTapGestures(
+                                                    onTap = { onSelectTask(curTask) },
+                                                    onLongPress = { onHoldDeclaredTask(curTask) }
+                                                )
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
@@ -769,7 +912,8 @@ private fun TaskCatalogPage(
     categories: List<PlanV2Category>,
     tasks: List<PlanV2Task>,
     onAddCategoryClick: () -> Unit,
-    onAddTaskClick: () -> Unit
+    onAddTaskClick: () -> Unit,
+    onHoldTask: (PlanV2Task) -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCat by remember { mutableStateOf(categories.firstOrNull()?.name ?: "Primary") }
@@ -868,7 +1012,7 @@ private fun TaskCatalogPage(
             }
         }
 
-        // ── 3. Declared Tasks in this Category (Matching Image 2 large cards) ──
+        // ── 3. Declared Tasks in this Category (Hold to edit or delete!) ──
         val filtered = tasks.filter {
             (it.categoryName.equals(selectedCat, ignoreCase = true) || searchQuery.isNotBlank()) &&
             (searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true))
@@ -885,6 +1029,7 @@ private fun TaskCatalogPage(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     rowTasks.forEach { task ->
+                        val curTask by rememberUpdatedState(task)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -892,7 +1037,12 @@ private fun TaskCatalogPage(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0xFF160A36))
                                 .border(1.2.dp, Color(0xFFA855F7).copy(alpha = 0.8f), RoundedCornerShape(12.dp))
-                                .shadow(elevation = 6.dp, shape = RoundedCornerShape(12.dp), spotColor = Color(0xFFA855F7)),
+                                .shadow(elevation = 6.dp, shape = RoundedCornerShape(12.dp), spotColor = Color(0xFFA855F7))
+                                .pointerInput(task.id) {
+                                    detectTapGestures(
+                                        onLongPress = { onHoldTask(curTask) }
+                                    )
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -943,25 +1093,24 @@ private fun TaskCatalogPage(
                 }
             }
         }
+        Spacer(Modifier.height(40.dp))
     }
 }
 
 /**
- * Image 3: Time Selector Overlay Dialog
- * - Card with purple glow
- * - Header: 🕒 45 min, Recommended ✨, [ Dsa ] black pill, and [ ✓ ] button
- * - Grid of duration chips (5..60 mins, 1:15..4:00 hrs)
+ * Image 3: Time Selector Overlay Dialog with Preset Chips + Custom Time Input
  */
 @Composable
 private fun PlanTimeSelectorDialog(
     taskName: String,
     initialMinutes: Int,
     onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit
+    onConfirm: (Int) -> Unit,
+    onDeleteAssigned: (() -> Unit)? = null
 ) {
     var selectedMinutes by remember { mutableIntStateOf(initialMinutes) }
+    var customMinInput by remember { mutableStateOf(initialMinutes.toString()) }
 
-    // Chips data
     val chipsRow1 = listOf(5 to "5", 10 to "10", 15 to "15", 20 to "20", 30 to "30", 45 to "45", 60 to "60")
     val chipsRow2 = listOf(75 to "1:15", 90 to "1:30", 105 to "1:45", 120 to "2:00")
     val chipsRow3 = listOf(150 to "2:30", 180 to "3:00", 210 to "3:30", 240 to "4:00")
@@ -986,15 +1135,13 @@ private fun PlanTimeSelectorDialog(
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header: [🕒 45 min Recommended ✨] + [ Dsa ] + [ ✓ ]
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left Time & Recommended
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1016,7 +1163,7 @@ private fun PlanTimeSelectorDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Recommended ✨",
+                                text = "Custom / Preset",
                                 color = Color(0xFFC084FC),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium
@@ -1024,33 +1171,68 @@ private fun PlanTimeSelectorDialog(
                         }
                     }
 
-                    // Center: Black pill with Task Name
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFF000000))
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = taskName,
                             color = Color.White,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    // Right: [ ✓ ] Confirm Button
                     Box(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFFA855F7))
                             .border(1.dp, Color(0xFFE879F9), RoundedCornerShape(10.dp))
-                            .clickable { onConfirm(selectedMinutes) },
+                            .clickable { onConfirm(selectedMinutes.coerceAtLeast(0)) },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(20.dp))
                     }
+                }
+
+                // Custom Time Input (Requirement 12)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF160A36))
+                        .border(1.dp, Color(0xFF6D28D9), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Custom (min):", color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    BasicTextField(
+                        value = customMinInput,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(4)
+                            customMinInput = digits
+                            digits.toIntOrNull()?.let { parsed ->
+                                selectedMinutes = parsed.coerceIn(0, 1440)
+                            }
+                        },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                        ),
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                        cursorBrush = SolidColor(Color(0xFFA855F7)),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            if (customMinInput.isEmpty()) Text("enter minutes...", color = Color(0xFF64748B), fontSize = 12.5.sp)
+                            inner()
+                        }
+                    )
                 }
 
                 // Chips Grid: Row 1 (5..60)
@@ -1067,7 +1249,10 @@ private fun PlanTimeSelectorDialog(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isSel) Color(0xFFA855F7) else Color(0xFF1B0E3C))
                                 .border(1.dp, if (isSel) Color(0xFFE879F9) else Color(0xFF381A6B), RoundedCornerShape(8.dp))
-                                .clickable { selectedMinutes = mins },
+                                .clickable {
+                                    selectedMinutes = mins
+                                    customMinInput = mins.toString()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1094,7 +1279,10 @@ private fun PlanTimeSelectorDialog(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isSel) Color(0xFFA855F7) else Color(0xFF1B0E3C))
                                 .border(1.dp, if (isSel) Color(0xFFE879F9) else Color(0xFF381A6B), RoundedCornerShape(8.dp))
-                                .clickable { selectedMinutes = mins },
+                                .clickable {
+                                    selectedMinutes = mins
+                                    customMinInput = mins.toString()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1121,7 +1309,10 @@ private fun PlanTimeSelectorDialog(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isSel) Color(0xFFA855F7) else Color(0xFF1B0E3C))
                                 .border(1.dp, if (isSel) Color(0xFFE879F9) else Color(0xFF381A6B), RoundedCornerShape(8.dp))
-                                .clickable { selectedMinutes = mins },
+                                .clickable {
+                                    selectedMinutes = mins
+                                    customMinInput = mins.toString()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1131,6 +1322,15 @@ private fun PlanTimeSelectorDialog(
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
                             )
                         }
+                    }
+                }
+
+                if (onDeleteAssigned != null) {
+                    TextButton(
+                        onClick = onDeleteAssigned,
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("Remove from this day", color = Color(0xFFEF4444), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
